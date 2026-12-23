@@ -1,11 +1,12 @@
 name: HMI CI
 
 # 정적분석(flutter analyze) · 단위테스트(flutter test test/) · 통합테스트(integration_test)
-# 를 GitHub Actions 로 수행한다. 대상: apps/ 하위 Flutter 앱 5종.
+# 를 GitHub Actions 로 수행한다. 대상: apps/ 하위 Flutter 앱 4종.
+# (oss_launcher_bot 은 저장소에서 제거되어 매트릭스에서도 뺐다 — 남아 있으면
+#  apps/oss_launcher_bot 이 없어 해당 job 이 실패한다.)
 #
 # - analyze / unit-test : public runner 에서 완전 실행.
-# - integration         : Linux 번들 빌드(통합 진입점 compile/link 검증) +
-#                         순수 UI E2E(oss_launcher_bot) 를 Xvfb 로 실행.
+# - integration         : Linux 번들 빌드(통합 진입점 compile/link 검증).
 #                         rosbridge 가 필요한 connectivity E2E(lfc/adsw/hmi)는
 #                         라이브 MMF 통합스택이 있어야 하므로 self-hosted 러너용
 #                         workflow_dispatch 입력으로 분리(아래 run-ros-e2e).
@@ -37,7 +38,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        app: [adsw_monitor, lfc_monitor, ota_monitor, oss_launcher_bot, hmi_launcher]
+        app: [adsw_monitor, lfc_monitor, ota_monitor, hmi_launcher]
     steps:
       - uses: actions/checkout@v4
       - uses: subosito/flutter-action@v2
@@ -59,7 +60,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        app: [adsw_monitor, lfc_monitor, ota_monitor, oss_launcher_bot, hmi_launcher]
+        app: [adsw_monitor, lfc_monitor, ota_monitor, hmi_launcher]
     steps:
       - uses: actions/checkout@v4
       - uses: subosito/flutter-action@v2
@@ -80,7 +81,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        app: [adsw_monitor, lfc_monitor, ota_monitor, oss_launcher_bot, hmi_launcher]
+        app: [adsw_monitor, lfc_monitor, ota_monitor, hmi_launcher]
     steps:
       - uses: actions/checkout@v4
       - uses: subosito/flutter-action@v2
@@ -104,16 +105,6 @@ jobs:
       - name: integration_test 정적분석
         working-directory: apps/${{ matrix.app }}
         run: flutter analyze integration_test
-      # 순수 UI E2E(rosbridge 불필요)는 Xvfb 소프트웨어 렌더링으로 실제 실행.
-      - name: 순수 UI 통합 E2E (oss_launcher_bot, Xvfb)
-        if: matrix.app == 'oss_launcher_bot'
-        working-directory: apps/${{ matrix.app }}
-        env:
-          LIBGL_ALWAYS_SOFTWARE: '1'
-          GALLIUM_DRIVER: llvmpipe
-        run: |
-          xvfb-run -a -s "-screen 0 1366x920x24" \
-            flutter test integration_test/app_flow_test.dart -d linux
 
   # rosbridge 가 필요한 connectivity E2E (lfc/adsw/hmi) — 라이브 MMF 통합스택 전제.
   # public runner 엔 스택이 없으므로 self-hosted 러너에서 수동 트리거.
