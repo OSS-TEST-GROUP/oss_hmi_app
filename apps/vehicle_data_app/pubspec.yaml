@@ -30,6 +30,9 @@ environment:
 dependencies:
   flutter:
     sdk: flutter
+  # 공통 로그(형식·콘솔·화면 로그 창). 런처와 같은 버퍼를 쓴다.
+  hmi_log:
+    path: ../hmi_log
 
 
   # The following adds the Cupertino Icons font to your application.

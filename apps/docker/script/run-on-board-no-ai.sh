@@ -1,17 +1,10 @@
 #!/bin/sh
 # =============================================================================
-# Orin AGX (AGL / Jetson) 보드에서 oss-hmi-launcher 를 "AI 기능 제외" 로 실행
+# Orin AGX (AGL / Jetson) 보드에서 oss-hmi-launcher 실행 (보드 설치 절차용 이름)
 # =============================================================================
-# run-on-board-arm64.sh 와 동일한 이미지를 쓰되, LAUNCHER_BOT_ENABLED=0 으로
-# 런처봇(STT/Agent/TTS 연동)을 비활성화한다. 결과: 순수 앱 런처(홈 그리드 +
-# 임베디드 모니터 앱 + 설정)만 노출되고 봇 진입점(어시스턴트/음성/AI-SDK 토글)은
-# 숨겨진다.
-#
-# v-agentos 데몬(:50051) 불필요:
-#   - LAUNCHER_BOT_ENABLED=0 이면 기동 시 데몬 probe 자체를 건너뛴다.
-#   - 따라서 이 배포에는 v_agentos_daemon 컨테이너를 함께 띄울 필요가 없다.
-#   - (env 를 안 줘도 데몬이 없으면 probe 실패로 봇이 숨겨지지만, 명시적으로
-#      0 을 주면 의도가 분명하고 probe 지연도 없다.)
+# 런처에서 AI 런처봇을 걷어낸 뒤로는 run-on-board-arm64.sh 와 같은 동작이다.
+# 예전에는 LAUNCHER_BOT_ENABLED=0 으로 봇을 숨기는 것이 유일한 차이였다.
+# 보드 설치 절차(docs/board/flashing-setup.md)가 이 파일 이름으로 복사해 쓰므로 남겨 둔다.
 #
 # 사용:  scp 로 보드에 복사 후  →  sh run-on-board-no-ai.sh
 # 전제:  agl-compositor(wayland-0) 가 떠 있고, 이미지가 `docker load` 되어 있을 것.
@@ -49,7 +42,7 @@ if [ ! -e /opt/nv-gl/libEGL_nvidia.so.0 ]; then
          /usr/lib/libnv*.so* /opt/nv-gl/ 2>/dev/null || true
 fi
 
-# 기존 컨테이너 제거 후 실행 — LAUNCHER_BOT_ENABLED=0 추가가 유일한 차이점.
+# 기존 컨테이너 제거 후 실행
 docker rm -f oss-hmi-launcher 2>/dev/null || true
 docker run -d --name oss-hmi-launcher --restart unless-stopped --privileged --network host \
   --user "${WL_UID}:${WL_UID}" --group-add 44 --group-add 1008 \
@@ -62,11 +55,9 @@ docker run -d --name oss-hmi-launcher --restart unless-stopped --privileged --ne
   -v /usr/share/egl/egl_external_platform.d:/usr/share/egl/egl_external_platform.d:ro \
   -e LD_LIBRARY_PATH=/opt/nv-gl -e HOME=/tmp \
   -e XDG_RUNTIME_DIR="${RUNTIME_DIR}" -e WAYLAND_DISPLAY=${WL_DISP} \
-  -e LAUNCHER_BOT_ENABLED=0 \
   "${IMAGE}" --window-type BG
 
-echo "[+] oss-hmi-launcher 시작됨 (AI 제외 — LAUNCHER_BOT_ENABLED=0, window-type=BG)."
-echo "    봇/음성/AI-SDK UI 는 숨겨지고 순수 앱 런처로 동작합니다."
+echo "[+] oss-hmi-launcher 시작됨 (window-type=BG)."
 echo "    상태:  docker ps --filter name=oss-hmi-launcher"
 echo "    로그:  docker logs -f oss-hmi-launcher"
 echo "    중지:  docker rm -f oss-hmi-launcher"

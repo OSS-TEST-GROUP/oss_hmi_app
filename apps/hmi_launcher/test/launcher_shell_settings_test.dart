@@ -1,8 +1,7 @@
-// QA(docs/qa): LauncherBotShell 설정 페이지 + AI 모드 상호작용 커버리지.
+// QA(docs/qa): LauncherShell 설정 페이지 + 앱 전환 상호작용 커버리지.
 //
-// 실 ros / 실 gRPC 없이(enableRos:false + FallbackLauncherBotAiService 주입)
-// 셸의 설정 컨트롤(테마/타임존/서비스모드/DDS도메인/ROS브릿지/재시작)과
-// AI 모드 토글·앱 전환 분기를 위젯 테스트로 구동한다.
+// 실 ros 없이(enableRos:false) 셸의 설정 컨트롤(테마/타임존/서비스모드/
+// DDS도메인/ROS브릿지/재시작)과 앱 전환 분기를 위젯 테스트로 구동한다.
 //
 // 주의: 재시작 버튼은 확인 다이얼로그에서 OK 시 exit(0) 이므로 테스트는 반드시
 // Cancel 만 누른다(프로세스 종료 방지).
@@ -16,8 +15,7 @@ import 'package:hmi_launcher/domain/app_visibility_store.dart';
 import 'package:hmi_launcher/domain/plugin_registry.dart';
 import 'package:hmi_launcher/domain/timezone_store.dart';
 import 'package:hmi_launcher/domain/domain_store.dart';
-import 'package:hmi_launcher/launcher_bot/services/launcher_bot_ai_service.dart';
-import 'package:hmi_launcher/presentation/shell/launcher_bot_shell.dart';
+import 'package:hmi_launcher/presentation/shell/launcher_shell.dart';
 
 PluginRegistry _registry(List<AppManifest> apps) =>
     PluginRegistry(List.unmodifiable(apps.map((m) => RegistryEntry.ok(m))));
@@ -40,10 +38,8 @@ Future<void> _pump(WidgetTester tester, {List<AppManifest>? apps}) async {
     visibilityStore: AppVisibilityStore.inMemory(),
     timezoneStore: TimezoneStore.inMemory(),
     domainStore: DomainStore.inMemory(),
-    aiService: FallbackLauncherBotAiService(),
     enableRos: false,
     panelBuilder: _stub,
-    botAvailabilityProbe: ({required String host, required int port}) async => false,
   ));
   await tester.pump();
   await tester.pump(const Duration(milliseconds: 200));
@@ -78,7 +74,7 @@ void main() {
   testWidgets('설정 열기 → 셸 유지', (tester) async {
     await _pump(tester);
     await _openSettings(tester);
-    expect(find.byType(LauncherBotShell), findsOneWidget);
+    expect(find.byType(LauncherShell), findsOneWidget);
   });
 
   testWidgets('설정: 타임존 드롭다운 열기/선택', (tester) async {
@@ -97,7 +93,7 @@ void main() {
         await tester.pump(const Duration(milliseconds: 200));
       }
     }
-    expect(find.byType(LauncherBotShell), findsOneWidget);
+    expect(find.byType(LauncherShell), findsOneWidget);
   });
 
   testWidgets('설정: 테마 선택(TextButton) 탭', (tester) async {
@@ -114,7 +110,7 @@ void main() {
         await tester.pump();
       }
     }
-    expect(find.byType(LauncherBotShell), findsOneWidget);
+    expect(find.byType(LauncherShell), findsOneWidget);
   });
 
   testWidgets('설정: ROS 브릿지 필드 입력 + Apply', (tester) async {
@@ -129,7 +125,7 @@ void main() {
     // Apply(ElevatedButton) 를 눌러 _apply 경로 실행.
     final apply = find.widgetWithText(ElevatedButton, 'Apply');
     await _safeTap(tester, apply);
-    expect(find.byType(LauncherBotShell), findsOneWidget);
+    expect(find.byType(LauncherShell), findsOneWidget);
   });
 
   testWidgets('설정: 서비스 모드 세그먼트 + Apply', (tester) async {
@@ -143,14 +139,14 @@ void main() {
       await tester.pump();
     }
     await _safeTap(tester, find.byKey(const Key('btn_launcher_apply_service_mode')));
-    expect(find.byType(LauncherBotShell), findsOneWidget);
+    expect(find.byType(LauncherShell), findsOneWidget);
   });
 
   testWidgets('설정: DDS/ROS 도메인 Apply', (tester) async {
     await _pump(tester);
     await _openSettings(tester);
     await _safeTap(tester, find.byKey(const Key('settings_domain_apply')));
-    expect(find.byType(LauncherBotShell), findsOneWidget);
+    expect(find.byType(LauncherShell), findsOneWidget);
   });
 
   testWidgets('설정: 두 도메인을 다르게 넣으면 경계 경고가 뜬다', (tester) async {
@@ -184,13 +180,11 @@ void main() {
         await tester.pumpAndSettle();
       }
     }
-    expect(find.byType(LauncherBotShell), findsOneWidget);
+    expect(find.byType(LauncherShell), findsOneWidget);
   });
 
-  testWidgets('AI 모드: assistant 토글 + 앱 전환/홈 복귀', (tester) async {
+  testWidgets('앱 전환/홈 복귀', (tester) async {
     await _pump(tester);
-    // assistant 토글(있으면).
-    await _safeTap(tester, find.byKey(const Key('assistant_toggle')));
     // 앱 전환.
     await _safeTap(tester, find.byKey(const Key('sidebar_item_ota_monitor')));
     expect(find.byKey(const Key('stub_ota_monitor')), findsWidgets);
@@ -198,12 +192,12 @@ void main() {
     expect(find.byKey(const Key('stub_adsw_monitor')), findsWidgets);
     // 홈 복귀.
     await _safeTap(tester, find.byKey(const Key('sidebar_item_home')));
-    expect(find.byType(LauncherBotShell), findsOneWidget);
+    expect(find.byType(LauncherShell), findsOneWidget);
   });
 
   testWidgets('관리앱 패널 열기', (tester) async {
     await _pump(tester);
     await _safeTap(tester, find.byKey(const Key('manage_apps_button')));
-    expect(find.byType(LauncherBotShell), findsOneWidget);
+    expect(find.byType(LauncherShell), findsOneWidget);
   });
 }

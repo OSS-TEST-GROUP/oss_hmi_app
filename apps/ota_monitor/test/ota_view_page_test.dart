@@ -114,4 +114,33 @@ void main() {
     expect(find.text('App Details'), findsNothing);
     expect(find.text('Update History'), findsNothing);
   });
+
+  group('연결이 끊긴 동안', () {
+    testWidgets('앱 목록 새로고침은 보내지 않고 끊김을 알린다', (tester) async {
+      final c = await _putCollector();
+      await _pumpView(tester);
+      expect(c.isReady, isFalse);
+
+      await tester.tap(find.byKey(const Key('btn_apps_refresh_list')));
+      await tester.pump();
+      expect(find.textContaining('연결이 끊겨'), findsOneWidget);
+      await tester.pump(const Duration(seconds: 6)); // 5 초 응답 대기가 없어야 한다
+    });
+
+    testWidgets('클라이언트 삭제는 "삭제 요청됨" 대신 끊김을 알린다', (tester) async {
+      final c = await _putCollector(seedApps: [
+        {'name': 'navi', 'ownerClientId': 7},
+      ]);
+      c.clientNamesById[7] = 'board63';
+      await _pumpView(tester);
+
+      await tester.tap(find.byKey(const Key('btn_delete_client_7')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('삭제'));
+      await tester.pumpAndSettle();
+
+      expect(find.textContaining('삭제 요청됨'), findsNothing);
+      expect(find.textContaining('연결이 끊겨'), findsOneWidget);
+    });
+  });
 }

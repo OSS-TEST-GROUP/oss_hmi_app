@@ -164,7 +164,8 @@ void main() {
         // Flip status and fire the stream.
         when(() => r.status).thenReturn(Status.connected);
         statusCtrl.add(Status.connected);
-        await Future<void>.delayed(Duration.zero);
+        // onConnected waits for the link to hold (_isStableConnected, 800 ms)
+        await Future<void>.delayed(const Duration(milliseconds: 900));
 
         expect(Get.isRegistered<Ros>(), isTrue);
         expect(Get.find<Ros>(), same(r));
@@ -190,10 +191,38 @@ void main() {
         await keeper.start();
         when(() => r.status).thenReturn(Status.connected);
         statusCtrl.add(Status.connected);
-        await Future<void>.delayed(Duration.zero);
+        // onConnected waits for the link to hold (_isStableConnected, 800 ms)
+        await Future<void>.delayed(const Duration(milliseconds: 900));
 
         expect(Get.find<Ros>(), same(r),
             reason: 'onConnected must swap the GetX instance');
+        await statusCtrl.close();
+        await keeper.stop();
+      });
+
+      test('a connected that drops within the stability window is ignored',
+          () async {
+        // roslibdart emits connected from connect() before the socket opens;
+        // a refused connection flips to errored right after.
+        final r = readyMock();
+        final keeper = RosKeeper(
+          cfg,
+          rosFactory: (_) => r,
+          timerFactory: inertTimerFactory,
+        );
+        await keeper.start();
+        keeper.consecutiveFailures.value = 3;
+        when(() => r.status).thenReturn(Status.connected);
+        statusCtrl.add(Status.connected);
+        await Future<void>.delayed(const Duration(milliseconds: 100));
+        when(() => r.status).thenReturn(Status.errored);
+        statusCtrl.add(Status.errored);
+        await Future<void>.delayed(const Duration(milliseconds: 900));
+
+        expect(Get.isRegistered<Ros>(), isFalse);
+        // The reconnect loop may count the drop itself (3 → 4); it must not reset.
+        expect(keeper.consecutiveFailures.value, greaterThanOrEqualTo(3),
+            reason: 'a phantom connect must not reset the failure streak');
         await statusCtrl.close();
         await keeper.stop();
       });

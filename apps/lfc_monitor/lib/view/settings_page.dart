@@ -265,7 +265,10 @@ class _SettingsPageState extends State<SettingsPage> {
             style: TextStyle(fontSize: 11, color: p.subtext),
           ),
           const SizedBox(height: 14),
-          Row(
+          // 다이얼로그 폭(최대 480)에서 두 버튼이 한 줄에 안 들어가면 다음 줄로 내린다.
+          Wrap(
+            spacing: 10,
+            runSpacing: 8,
             children: [
               ElevatedButton.icon(
                 key: const Key('btn_settings_apply'),
@@ -278,7 +281,6 @@ class _SettingsPageState extends State<SettingsPage> {
                       p.brightness == Brightness.dark ? Colors.black : Colors.white,
                 ),
               ),
-              const SizedBox(width: 10),
               OutlinedButton.icon(
                 key: const Key('btn_settings_reset'),
                 onPressed: _busy ? null : _onReset,

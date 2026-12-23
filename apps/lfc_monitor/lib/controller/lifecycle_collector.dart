@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:get/get.dart';
+import 'package:hmi_log/hmi_log.dart';
 import 'package:roslibdart/roslibdart.dart';
 
 import '../config/app_config.dart';
@@ -33,10 +34,20 @@ class LifecycleCollector extends GetxController {
   LifecycleCollector({
     required this.cfg,
     required this.topicFactory,
-  });
+    DateTime Function()? clock,
+  }) : _now = clock ?? DateTime.now;
 
   final AppConfig cfg;
   final TopicFactory topicFactory;
+  final DateTime Function() _now;
+
+  /// 이 시간 동안 아무 메시지도 받지 못하면 연결이 끊긴 것으로 본다.
+  ///
+  /// 왜 소켓 상태만으로는 부족한가: roslibdart 는 ping 을 쓰지 않아서, 케이블이 빠지거나
+  /// 상대 보드가 꺼지면 TCP 가 끊김을 알아챌 때까지(수 분) `Status.connected` 로 남는다.
+  /// 정상일 때 lifecycle_mgr 는 LifecycleDiagReport·NotifyContainerState 를 15 초마다,
+  /// UpdateServiceListResponse 를 10 초마다 보낸다(223 실측 2026-12-10). 그 두 배를 넘겨 잡는다.
+  static const Duration staleAfter = Duration(seconds: 35);
 
   // ─── Public observable state ────────────────────────────────────────────
   /// service_name → ServiceInfo (state, recovery, exit_code, containerName).
@@ -53,7 +64,13 @@ class LifecycleCollector extends GetxController {
 
   /// Echo of the last command's return code (per command kind).
   final RxnString lastError = RxnString();
+
+  /// rosbridge 와 실제로 통신 중인가 — 소켓이 열려 있고 [staleAfter] 안에 메시지를 받았을 때만 true.
+  /// false 인 동안 Start/Stop 같은 명령은 보내지 않는다(보낸 것처럼 보이면 안 된다).
   final RxBool connected = false.obs;
+
+  /// 마지막으로 어떤 lifecycle 토픽이든 메시지를 받은 시각(바인딩 시각으로 시작).
+  final Rxn<DateTime> lastReceivedAt = Rxn<DateTime>();
 
   /// Non-null when dds_bridge reports a bridged lifecycle topic has >1 distinct
   /// publisher — i.e. a duplicate core/adsw is on this DDS domain (the exact
@@ -109,14 +126,31 @@ class LifecycleCollector extends GetxController {
   // F014 follow-up
   Topic? _ctrlSetRecoveryPolicyReqPub;
 
+  /// 로그 태그 — 런처 안에서는 여러 앱 로그가 한 곳에 모이므로 앱을 구분한다.
+  static const String logTag = 'lfc';
+
   Timer? _rosWatchdog;
   Timer? _pollTimer;
+  final List<Worker> _logWorkers = [];
   Ros? _boundRos;
+  StreamSubscription<Status>? _boundStatusSub;
 
   @override
   void onInit() {
     super.onInit();
+    // 화면 배너에 뜨는 오류와 연결 상태 변화를 로그에도 남긴다 — 배너는 닫으면 사라진다.
+    _logWorkers.add(ever<String?>(lastError, (msg) {
+      if (msg != null) HmiLog.w(logTag, msg);
+    }));
+    _logWorkers.add(ever<bool>(connected, (isUp) {
+      if (isUp) {
+        HmiLog.i(logTag, 'rosbridge link OK');
+      } else {
+        HmiLog.w(logTag, 'rosbridge link lost (last received ${lastReceivedAt.value ?? '-'})');
+      }
+    }));
     _rosWatchdog = Timer.periodic(const Duration(milliseconds: 500), (_) {
+      refreshConnection();
       if (!Get.isRegistered<Ros>()) return;
       final r = Get.find<Ros>();
       if (identical(r, _boundRos) && _boundRos != null) return;
@@ -133,6 +167,10 @@ class LifecycleCollector extends GetxController {
   void onClose() {
     _pollTimer?.cancel();
     _rosWatchdog?.cancel();
+    _boundStatusSub?.cancel();
+    for (final w in _logWorkers) {
+      w.dispose();
+    }
     for (final t in _pendingTimers.values) {
       t.cancel();
     }
@@ -140,9 +178,44 @@ class LifecycleCollector extends GetxController {
     super.onClose();
   }
 
+  /// [connected] 를 소켓 상태와 마지막 수신 시각으로 다시 계산한다. watchdog 이 500 ms 마다 부른다.
+  void refreshConnection() {
+    final r = _boundRos;
+    final last = lastReceivedAt.value;
+    final isLive = r != null &&
+        r.status == Status.connected &&
+        last != null &&
+        _now().difference(last) < staleAfter;
+    if (connected.value != isLive) connected.value = isLive;
+  }
+
+  void _markReceived() {
+    lastReceivedAt.value = _now();
+  }
+
+  /// 구독 핸들러를 감싸 메시지가 올 때마다 수신 시각을 갱신한다.
+  Future<void> _subscribe(Topic? t, Future<void> Function(Map<String, dynamic>) handler) {
+    return t!.subscribe((m) async {
+      _markReceived();
+      refreshConnection();
+      await handler(m);
+    });
+  }
+
   Future<void> _bind(Ros r) async {
+    // 재접속(런처가 새 Ros 로 교체)이면 진행 중이던 재전송을 취소한다. 재전송 타이머는 옛 Ros 의
+    // Topic 을 들고 있어서, 새 연결이 살아 있어도 닫힌 소켓으로 보내고 보낸 것처럼 기록된다.
+    // 끊기기 전 명령을 재접속 뒤 자동으로 다시 보내지도 않는다 — pending 은 타임아웃으로 풀린다.
+    for (final key in _pendingTimers.keys.where((k) => k.contains(':resend')).toList()) {
+      _pendingTimers.remove(key)?.cancel();
+    }
     _boundRos = r;
-    connected.value = true;
+    // 바인딩 시점을 첫 수신으로 친다 — 첫 주기 메시지(최대 15 초)를 기다리는 동안
+    // 끊김으로 보이지 않게. 그 뒤로 [staleAfter] 안에 아무것도 오지 않으면 끊김이 된다.
+    _markReceived();
+    await _boundStatusSub?.cancel();
+    _boundStatusSub = r.statusStream.listen((_) => refreshConnection());
+    refreshConnection();
 
     // ── Subscribe (lifecycle_mgr / adsw_manager → us) ─────────────────────
     _notifyStateSub          = topicFactory(r, LifecycleTopics.notifyServiceState,    LifecycleTypes.notifyServiceState);
@@ -161,23 +234,23 @@ class LifecycleCollector extends GetxController {
     _ctrlStopContainerRespSub   = topicFactory(r, LifecycleTopics.ctrlStopContainerResp,   LifecycleTypes.ctrlResponse);
     _ctrlSetRecoveryPolicyRespSub = topicFactory(r, LifecycleTopics.ctrlSetRecoveryPolicyResp, LifecycleTypes.ctrlResponse);
 
-    await _notifyStateSub!.subscribe(_onNotifyServiceState);
-    await _notifyContainerStateSub!.subscribe(_onNotifyContainerState);
-    await _getStateRespSub!.subscribe(_onGetStateResponse);
-    await _updateListRespSub!.subscribe(_onUpdateListResponse);
-    await _diagReportSub!.subscribe(_onDiagReport);
-    await _bridgeSourceDiagSub!.subscribe(_onBridgeSourceDiag);
-    await _ctrlStartServiceRespSub!.subscribe(
+    await _subscribe(_notifyStateSub, _onNotifyServiceState);
+    await _subscribe(_notifyContainerStateSub, _onNotifyContainerState);
+    await _subscribe(_getStateRespSub, _onGetStateResponse);
+    await _subscribe(_updateListRespSub, _onUpdateListResponse);
+    await _subscribe(_diagReportSub, _onDiagReport);
+    await _subscribe(_bridgeSourceDiagSub, _onBridgeSourceDiag);
+    await _subscribe(_ctrlStartServiceRespSub, 
         (m) async => _onCommandResponse(LifecycleEventKind.ctrlStartServiceResponse, m));
-    await _ctrlStopServiceRespSub!.subscribe(
+    await _subscribe(_ctrlStopServiceRespSub, 
         (m) async => _onCommandResponse(LifecycleEventKind.ctrlStopServiceResponse, m));
-    await _ctrlSetServiceModeRespSub!.subscribe(
+    await _subscribe(_ctrlSetServiceModeRespSub, 
         (m) async => _onCommandResponse(LifecycleEventKind.ctrlSetServiceModeResponse, m));
-    await _ctrlStartContainerRespSub!.subscribe(
+    await _subscribe(_ctrlStartContainerRespSub, 
         (m) async => _onCommandResponse(LifecycleEventKind.ctrlStartContainerResponse, m));
-    await _ctrlStopContainerRespSub!.subscribe(
+    await _subscribe(_ctrlStopContainerRespSub, 
         (m) async => _onCommandResponse(LifecycleEventKind.ctrlStopContainerResponse, m));
-    await _ctrlSetRecoveryPolicyRespSub!.subscribe(
+    await _subscribe(_ctrlSetRecoveryPolicyRespSub, 
         (m) async => _onCommandResponse(LifecycleEventKind.ctrlSetRecoveryPolicyResponse, m));
 
     // ── Publish (us → lifecycle_mgr) ──────────────────────────────────────
@@ -225,6 +298,8 @@ class LifecycleCollector extends GetxController {
           serviceName: name,
           from: prevState,
           to: newState,
+          source: EventSource.notified,
+          details: _serviceDetails(info),
         ));
       }
     }
@@ -287,14 +362,26 @@ class LifecycleCollector extends GetxController {
           to: ServiceState.unknown,
           kind: LifecycleEventKind.containerStateChange,
           detail: '${prevState.label} → ${newState.label}',
+          source: EventSource.notified,
+          details: _containerDetails(info),
         ));
       }
     }
     containers.refresh();
   }
 
+  /// 직전에 남긴 update list 이벤트의 결과·개수. 같으면 다시 남기지 않는다.
+  String? _lastUpdateListSignature;
+
   Future<void> _onUpdateListResponse(Map<String, dynamic> msg) async {
     final ret = (msg['ret_code'] as num?)?.toInt() ?? -1;
+    // MMF 는 이 응답을 10 초마다 보낸다. 매번 남기면 최근 100 개뿐인 Events 를 금세 밀어내고
+    // 로그도 10 초마다 쌓이므로, 결과나 알고 있는 서비스·컨테이너 목록이 바뀔 때만 남긴다.
+    final knownServices = _countWithNames(services.keys);
+    final knownContainers = _countWithNames(containers.keys);
+    final signature = '$ret/$knownServices/$knownContainers';
+    if (signature == _lastUpdateListSignature) return;
+    _lastUpdateListSignature = signature;
     _pushEvent(LifecycleEvent(
       timestamp: DateTime.now(),
       serviceName: '(registry)',
@@ -302,17 +389,31 @@ class LifecycleCollector extends GetxController {
       to: ServiceState.unknown,
       kind: LifecycleEventKind.updateList,
       detail: ret == 0 ? 'SUCCESS' : 'ret=$ret',
+      source: EventSource.reported,
+      details: {
+        'result': ret == 0 ? 'SUCCESS' : 'FAILED (ret=$ret)',
+        'known services': knownServices,
+        'known containers': knownContainers,
+      },
     ));
+  }
+
+  /// `3 (a, b, c)` — 개수와 이름(정렬)을 함께 보여 준다. 비어 있으면 `0`.
+  static String _countWithNames(Iterable<String> names) {
+    final sorted = names.toList()..sort();
+    return sorted.isEmpty ? '0' : '${sorted.length} (${sorted.join(', ')})';
   }
 
   Future<void> _onCommandResponse(LifecycleEventKind kind, Map<String, dynamic> msg) async {
     final ret = (msg['ret_code'] as num?)?.toInt() ?? -1;
     // 대상 이름은 응답에 없다 — 우리가 보낸 요청과 짝지어 되찾는다.
     // 짝이 없으면 우리 요청이 아니다(외부 발신자/유령 참가자) → 그 사실을 표시.
-    final target = _takeCtrlRequest(kind);
-    final unsolicited = target == null;
+    final request = _takeCtrlRequest(kind);
+    final target = request?.target;
+    final unsolicited = request == null;
+    final now = DateTime.now();
     _pushEvent(LifecycleEvent(
-      timestamp: DateTime.now(),
+      timestamp: now,
       serviceName: target ?? '(unsolicited)',
       from: ServiceState.unknown,
       to: ServiceState.unknown,
@@ -320,8 +421,22 @@ class LifecycleCollector extends GetxController {
       detail: ret == 0
           ? 'SUCCESS'
           : unsolicited
-              ? 'FAILED (ret=$ret) — 이 모니터가 보낸 요청 없음'
+              ? 'FAILED (ret=$ret) — not requested by this monitor'
               : 'FAILED (ret=$ret)',
+      source: EventSource.responded,
+      details: {
+        'result': ret == 0 ? 'SUCCESS' : 'FAILED (ret=$ret)',
+        if (request != null) ...{
+          'latency': '${now.difference(request.sentAt).inMilliseconds} ms',
+          'attempt': '${request.attempt}',
+          if (request.value != null) 'value': request.value!,
+        },
+        if (unsolicited)
+          'note': 'no matching request from this monitor — '
+              'another publisher on the DDS domain may have sent it',
+        // CtrlResponse 는 ret_code(SUCCESS/FAILED) 한 필드뿐이라 실패 이유를 알 수 없다.
+        if (ret != 0) 'reason': 'not reported by MMF (CtrlResponse has ret_code only)',
+      },
     ));
     // 우리가 요청하지 않은 실패는 조작 결과가 아니므로 배너를 덮어쓰지 않는다.
     // (도메인을 공유하는 다른 발신자의 응답이 화면 상단 오류를 계속 점유하던 문제)
@@ -370,6 +485,7 @@ class LifecycleCollector extends GetxController {
       final name = (entry['name'] ?? entry['service_name'] ?? '').toString();
       if (name.isEmpty) continue;
       final info = services[name] ?? ServiceInfo(name: name);
+      final prevState = info.state;
       // service_state matches the IDL field name; legacy `state` retained
       // as a fallback in case the bridge sends a flattened payload.
       final stateInt =
@@ -391,9 +507,40 @@ class LifecycleCollector extends GetxController {
         _endPending(pendingStopServices, 'ss', name); // Stop pending: clear on NOT_RUNNING
       }
       services[name] = info;
+      // NotifyServiceState 는 rosbridge 를 거치며 자주 빠진다 — 주기 보고로만 알게 된
+      // 변화도 Events 에 남긴다. 처음 보는 서비스(unknown)는 등록일 뿐이라 남기지 않는다.
+      if (prevState != ServiceState.unknown && prevState != info.state) {
+        info.lastChangedAt = DateTime.now();
+        _pushEvent(LifecycleEvent(
+          timestamp: DateTime.now(),
+          serviceName: name,
+          from: prevState,
+          to: info.state,
+          source: EventSource.reported,
+          details: _serviceDetails(info),
+        ));
+      }
     }
     services.refresh();
   }
+
+  /// 서비스 이벤트의 펼친 상세 — 소속 컨테이너·모드·복구 정책·종료 코드.
+  static Map<String, String> _serviceDetails(ServiceInfo info) => {
+        'container': info.containerName.isEmpty ? '(none)' : info.containerName,
+        'mode': info.mode.label,
+        if (info.recoveryPolicy.isNotEmpty) 'recovery': info.recoveryPolicy,
+        if (visibleExitCode(info.exitCode) != null)
+          'exit code': describeExitCode(info.exitCode!),
+      };
+
+  /// 컨테이너 이벤트의 펼친 상세 — 종류·종료 코드·이미지.
+  static Map<String, String> _containerDetails(ContainerInfo info) => {
+        'type': info.type.label,
+        // 왼쪽 패널과 같은 규칙 — -1(모름)·0(정상 실행 중 고정값)은 숨긴다.
+        if (visibleExitCode(info.exitCode) != null)
+          'exit code': describeExitCode(info.exitCode!),
+        if (info.image.isNotEmpty) 'image': info.image,
+      };
 
   static String _recoveryLabel(int v) {
     // IDL declaration order:
@@ -405,6 +552,9 @@ class LifecycleCollector extends GetxController {
   }
 
   void _pushEvent(LifecycleEvent e) {
+    // Events 는 최근 [_eventCapacity] 개만 메모리에 두고 재시작하면 사라진다 —
+    // 같은 내용을 공용 로그(로그 창·파일)에도 남겨 나중에 추적할 수 있게 한다.
+    HmiLog.log(e.isFailure ? LogLevel.warn : LogLevel.info, logTag, e.toLogLine());
     events.insert(0, e);
     if (events.length > _eventCapacity) {
       events.removeRange(_eventCapacity, events.length);
@@ -425,6 +575,37 @@ class LifecycleCollector extends GetxController {
   void _endPending(RxSet<String> set, String kind, String name) {
     if (!set.remove(name)) return; // not pending → nothing to do
     _pendingTimers.remove('$kind:$name')?.cancel();
+    for (final d in _resendAfter) {
+      _pendingTimers.remove('$kind:$name:resend${d.inSeconds}')?.cancel();
+    }
+  }
+
+  // Start/Stop 요청을 보낸 뒤 [_resendAfter] 시점에도 아직 처리 중(pending)이면 같은 요청을 다시 보낸다.
+  //
+  // 왜: 런처가 막 (재)시작해 rosbridge 에 토픽을 advertise 한 직후의 첫 요청은 rosbridge 의 새
+  // publisher 와 dds_bridge reader 의 DDS 매칭이 끝나기 전이라 **조용히 사라진다**(VOLATILE —
+  // 63/151 실측 2026-10-28: Stop 3번 중 첫 번째가 bridge 에 닿지 않았다). 응답(CtrlResponse)에는
+  // 대상 이름이 없어 "그 요청이 처리됐는가" 를 직접 알 수 없으므로, 상태 변화로 pending 이 풀리지
+  // 않은 경우에만 다시 보낸다. Start/Stop 은 멱등이라 중복 수신은 무해하다(adsw_manager).
+  // 간격: 런처 재시작 직후 매칭이 약 15 초 걸린 실측(151 2026-10-28 — 3·8 초 재전송까지 모두 유실)이
+  // 있어 25 초까지 늘렸다. pending 상한(_pendingTimeout 45 초) 안에서 끝난다.
+  static const List<Duration> _resendAfter = [
+    Duration(seconds: 3), Duration(seconds: 8), Duration(seconds: 15), Duration(seconds: 25),
+  ];
+
+  void _publishUntilSettled(Topic? t, String label, Map<String, dynamic> payload,
+      RxSet<String> pending, String kind, String name) {
+    _publish(t, label, payload);
+    for (final (i, d) in _resendAfter.indexed) {
+      final key = '$kind:$name:resend${d.inSeconds}';
+      _pendingTimers.remove(key)?.cancel();
+      _pendingTimers[key] = Timer(d, () {
+        _pendingTimers.remove(key);
+        if (!pending.contains(name)) return; // 이미 반영됐다
+        _logCall('$label.resend', '$name (+${d.inSeconds}s, still pending)');
+        _publish(t, label, payload, attempt: i + 2);
+      });
+    }
   }
 
   // ─── Public command API ─────────────────────────────────────────────────
@@ -456,6 +637,7 @@ class LifecycleCollector extends GetxController {
     // re-render path is re-invoking us.  Stack trace cut short so the
     // operator-visible logs stay readable.
     _logCall('startService', name);
+    if (!_ensureConnected('startService', name)) return;
 
     // Client-side guard: a service can't run without its hosting container.
     // If the service is mapped to a container that is NOT running, refuse the
@@ -469,8 +651,8 @@ class LifecycleCollector extends GetxController {
     if (containerName.isNotEmpty) {
       final ci = containers[containerName];
       if (ci != null && ci.state != ContainerState.running) {
-        final msg = "'$name' 시작 불가 — 컨테이너 '$containerName' 가 실행 중이 "
-            "아닙니다. 컨테이너를 먼저 Start 하세요.";
+        final msg = "Cannot start '$name' — container '$containerName' is not "
+            "running. Start the container first.";
         lastError.value = msg;
         _logCall('startService.blocked',
             "$name: container '$containerName' not running (${ci.state.label})");
@@ -482,6 +664,11 @@ class LifecycleCollector extends GetxController {
           kind: LifecycleEventKind.ctrlStartServiceResponse,
           detail: "BLOCKED — container '$containerName' not running; "
               "start the container first",
+          source: EventSource.blocked,
+          details: {
+            'reason': "container '$containerName' is ${ci.state.label}",
+            'container': containerName,
+          },
         ));
         return;
       }
@@ -502,13 +689,14 @@ class LifecycleCollector extends GetxController {
     }
     _beginPending(pendingServices, 's', name); // button → 처리중 (RUNNING/timeout 시 해제)
     _optimisticServiceState(name, ServiceState.initializing);
-    _publish(_ctrlStartServiceReqPub, 'ctrlStartService', {
+    _publishUntilSettled(_ctrlStartServiceReqPub, 'ctrlStartService', {
       'service_list': [name],
-    });
+    }, pendingServices, 's', name);
   }
 
   void stopService(String name) {
     _logCall('stopService', name);
+    if (!_ensureConnected('stopService', name)) return;
     // Block duplicate taps while a stop is already in flight (mirror of Start).
     if (pendingStopServices.contains(name)) {
       _logCall('stopService.ignored', '$name already pending (processing)');
@@ -517,9 +705,9 @@ class LifecycleCollector extends GetxController {
     _beginPending(pendingStopServices, 'ss', name); // button -> spinner; cleared on NOT_RUNNING/timeout
     // Same optimistic flip as startService — see commentary there.
     _optimisticServiceState(name, ServiceState.notRunning);
-    _publish(_ctrlStopServiceReqPub, 'ctrlStopService', {
+    _publishUntilSettled(_ctrlStopServiceReqPub, 'ctrlStopService', {
       'service_list': [name],
-    });
+    }, pendingStopServices, 'ss', name);
   }
 
   // Repaint the local ServiceInfo + push an Events row so the operator
@@ -541,6 +729,8 @@ class LifecycleCollector extends GetxController {
       serviceName: name,
       from: prevState,
       to: newState,
+      source: EventSource.requested,
+      details: _serviceDetails(info),
     ));
   }
 
@@ -566,6 +756,8 @@ class LifecycleCollector extends GetxController {
       to: ServiceState.unknown,
       kind: LifecycleEventKind.containerStateChange,
       detail: '${prevState.label} → ${newState.label}',
+      source: EventSource.requested,
+      details: _containerDetails(info),
     ));
   }
 
@@ -574,12 +766,15 @@ class LifecycleCollector extends GetxController {
     // Skip frames 0-1 (this helper + the caller itself); keep next 4
     // so we see the click handler (or whatever invoked it).
     final relevant = stack.skip(2).take(4).join('\n  ');
-    // ignore: avoid_print
-    print('[collector] $label($arg) caller:\n  $relevant');
+    // 막히거나 무시된 명령은 사용자가 누른 게 전달되지 않은 것이므로 경고로 남긴다.
+    final isRefused = label.endsWith('.blocked') || label.endsWith('.ignored');
+    HmiLog.log(isRefused ? LogLevel.warn : LogLevel.info, logTag,
+        '$label($arg) caller:\n  $relevant');
   }
 
   void setServiceMode(String name, ServiceMode mode) {
     _logCall('setServiceMode', '$name:${mode.label}');
+    if (!_ensureConnected('setServiceMode', name)) return;
     _publish(_ctrlSetServiceModeReqPub, 'ctrlSetServiceMode', {
       'service_list': [name],
       'service_mode': mode.value,
@@ -592,6 +787,7 @@ class LifecycleCollector extends GetxController {
   /// mode without touching each service individually.
   void setAllServicesMode(ServiceMode mode) {
     _logCall('setAllServicesMode', mode.label);
+    if (!_ensureConnected('setAllServicesMode', 'all')) return;
     final names = services.keys.toList(growable: false);
     if (names.isEmpty) {
       lastError.value = 'no registered services to apply mode to';
@@ -608,19 +804,21 @@ class LifecycleCollector extends GetxController {
   // which docker / docker-compose / k3s op to issue via adsw_manager.
   void startContainer(String name) {
     _logCall('startContainer', name);
+    if (!_ensureConnected('startContainer', name)) return;
     // Q3: block duplicate taps while a start is already in flight.
     if (pendingContainers.contains(name)) {
       _logCall('startContainer.ignored', '$name already pending (processing)');
       return;
     }
     _beginPending(pendingContainers, 'c', name); // button → 처리중 (RUNNING/timeout 시 해제)
-    _publish(_ctrlStartContainerReqPub, 'ctrlStartContainer', {
+    _publishUntilSettled(_ctrlStartContainerReqPub, 'ctrlStartContainer', {
       'container_list': [name],
-    });
+    }, pendingContainers, 'c', name);
   }
 
   void stopContainer(String name) {
     _logCall('stopContainer', name);
+    if (!_ensureConnected('stopContainer', name)) return;
     // Block duplicate taps while a stop is already in flight (mirror of Start).
     if (pendingStopContainers.contains(name)) {
       _logCall('stopContainer.ignored', '$name already pending (processing)');
@@ -631,9 +829,9 @@ class LifecycleCollector extends GetxController {
     // reacts on tap; the authoritative NotifyContainerState corrects it if the
     // stop was rejected or failed.
     _optimisticContainerState(name, ContainerState.stopped);
-    _publish(_ctrlStopContainerReqPub, 'ctrlStopContainer', {
+    _publishUntilSettled(_ctrlStopContainerReqPub, 'ctrlStopContainer', {
       'container_list': [name],
-    });
+    }, pendingStopContainers, 'cs', name);
   }
 
   /// F014 follow-up: change a single service's recovery policy.
@@ -641,6 +839,7 @@ class LifecycleCollector extends GetxController {
   /// persists to saved-service-list.yaml.
   void setServiceRecoveryPolicy(String name, RecoveryPolicy policy) {
     _logCall('setServiceRecoveryPolicy', '$name:${policy.label}');
+    if (!_ensureConnected('setServiceRecoveryPolicy', name)) return;
     // Optimistic update: paint the new policy onto the local ServiceInfo
     // immediately so the dropdown reflects the choice without waiting for
     // the ~30s LifecycleDiagReport heartbeat. If the actuator rejects the
@@ -659,14 +858,55 @@ class LifecycleCollector extends GetxController {
     });
   }
 
-  void _publish(Topic? t, String label, Map<String, dynamic> payload) {
-    if (t == null) {
-      lastError.value = 'ROS not connected — $label';
+  /// 연결이 끊긴 상태면 명령을 보내지 않고 이유를 [lastError] 에 남긴다.
+  ///
+  /// 왜 미리 막는가: 끊긴 소켓으로도 publish 는 예외 없이 끝나고, Start/Stop 은 응답 전에 화면을
+  /// 먼저 바꾸므로(낙관적 갱신) 운영자에게는 명령이 먹힌 것처럼 보였다.
+  bool _ensureConnected(String label, String target) {
+    refreshConnection();
+    if (connected.value) return true;
+    lastError.value = "Could not send $label for '$target' — rosbridge is disconnected.";
+    _logCall('$label.blocked', '$target (disconnected)');
+    final kind = _commandKind[label];
+    if (kind != null) {
+      _pushEvent(LifecycleEvent(
+        timestamp: DateTime.now(),
+        serviceName: target,
+        from: ServiceState.unknown,
+        to: ServiceState.unknown,
+        kind: kind,
+        detail: 'BLOCKED — rosbridge disconnected',
+        source: EventSource.blocked,
+        details: {
+          'reason': 'rosbridge disconnected',
+          if (lastReceivedAt.value != null)
+            'last received': lastReceivedAt.value!.toIso8601String(),
+        },
+      ));
+    }
+    return false;
+  }
+
+  /// 공개 명령 이름 → 그 명령의 Events 종류 (막혔을 때 같은 종류 줄로 남긴다).
+  static const Map<String, LifecycleEventKind> _commandKind = {
+    'startService': LifecycleEventKind.ctrlStartServiceResponse,
+    'stopService': LifecycleEventKind.ctrlStopServiceResponse,
+    'setServiceMode': LifecycleEventKind.ctrlSetServiceModeResponse,
+    'setAllServicesMode': LifecycleEventKind.ctrlSetServiceModeResponse,
+    'startContainer': LifecycleEventKind.ctrlStartContainerResponse,
+    'stopContainer': LifecycleEventKind.ctrlStopContainerResponse,
+    'setServiceRecoveryPolicy': LifecycleEventKind.ctrlSetRecoveryPolicyResponse,
+  };
+
+  void _publish(Topic? t, String label, Map<String, dynamic> payload,
+      {int attempt = 1}) {
+    if (t == null || !connected.value) {
+      lastError.value = 'Could not send $label — rosbridge is disconnected.';
       return;
     }
     try {
       t.publish(payload);
-      _recordCtrlRequest(label, payload);
+      _recordCtrlRequest(label, payload, attempt);
     } catch (e) {
       lastError.value = '$label failed: $e';
     }
@@ -696,26 +936,57 @@ class LifecycleCollector extends GetxController {
     'ctrlSetRecoveryPolicy': LifecycleEventKind.ctrlSetRecoveryPolicyResponse,
   };
 
-  final Map<LifecycleEventKind, List<String>> _ctrlInflight = {};
+  final Map<LifecycleEventKind, List<_CtrlRequest>> _ctrlInflight = {};
 
-  void _recordCtrlRequest(String label, Map<String, dynamic> payload) {
+  void _recordCtrlRequest(
+      String label, Map<String, dynamic> payload, int attempt) {
     final kind = _ctrlLabelKind[label];
     if (kind == null) return; // ctrl/* 요청이 아닌 발행 (poll 등)
     final names = (payload['service_list'] ?? payload['container_list']) as List?;
     final joined = (names == null || names.isEmpty)
         ? '(empty list)' // lifecycle_mgr 가 무조건 FAILED 로 답하는 요청 — 그대로 보이게 둔다
         : names.join(', ');
-    final q = _ctrlInflight.putIfAbsent(kind, () => <String>[]);
+    final mode = payload['service_mode'];
+    final policy = payload['recovery_policy'];
+    final value = mode is int
+        ? ServiceMode.fromInt(mode).label
+        : policy is int
+            ? _recoveryLabel(policy)
+            : null;
+    final q = _ctrlInflight.putIfAbsent(kind, () => <_CtrlRequest>[]);
     // 응답이 유실돼도 큐가 무한정 자라지 않게 상한을 둔다. 넘치면 가장 오래된
     // 것부터 버린다 — 오래된 항목일수록 이미 응답이 유실됐을 가능성이 높다.
     if (q.length >= 16) q.removeAt(0);
-    q.add(joined);
+    q.add(_CtrlRequest(
+        target: joined, sentAt: DateTime.now(), attempt: attempt, value: value));
   }
 
-  /// 이 종류의 가장 오래된 in-flight 요청 대상을 꺼낸다. 없으면 null.
-  String? _takeCtrlRequest(LifecycleEventKind kind) {
+  /// 이 종류의 가장 오래된 in-flight 요청을 꺼낸다. 없으면 null.
+  _CtrlRequest? _takeCtrlRequest(LifecycleEventKind kind) {
     final q = _ctrlInflight[kind];
     if (q == null || q.isEmpty) return null;
     return q.removeAt(0);
   }
+}
+
+/// 응답을 기다리는 ctrl 요청 하나 — 응답이 오면 대상·지연·몇 번째 전송인지를 Events 상세로 보인다.
+class _CtrlRequest {
+  _CtrlRequest({
+    required this.target,
+    required this.sentAt,
+    required this.attempt,
+    this.value,
+  });
+
+  /// 대상 이름(여럿이면 쉼표로 이음).
+  final String target;
+
+  /// 보낸 시각 — 응답 지연 계산용.
+  final DateTime sentAt;
+
+  /// 1 = 첫 전송, 2 이상 = 재전송 순번.
+  final int attempt;
+
+  /// 보낸 값(모드·복구 정책). 없는 명령이면 null.
+  final String? value;
 }

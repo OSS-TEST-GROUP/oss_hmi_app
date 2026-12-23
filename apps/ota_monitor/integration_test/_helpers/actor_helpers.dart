@@ -3,7 +3,7 @@
 // Each Actor scenario follows the same pattern:
 //   1. pump app.main()
 //   2. wait until the header `text_conn_status` reads "connected"
-//   3. tap `tab_actor` to bring the Actor cards on screen
+//   3. wait for the inline Actor panel (no tab since 2026-05-13)
 //   4. enter text into the per-card app_name field, optionally fill an
 //      app_settings JSON, tap the per-card Send button
 //   5. wait up to 5 s for `text_actor_*_response` to render
@@ -51,12 +51,29 @@ Future<void> waitForRosConnected(WidgetTester tester) async {
   );
 }
 
-/// Switch the TabBar to the Actor tab and pump one frame.
+/// Wait for the inline Actor panel (OtaViewPage right column). The Actor
+/// tab was folded into the main screen on 2026-05-13, so there is nothing
+/// to tap — the cards are mounted as soon as the page builds.
 Future<void> openActorTab(WidgetTester tester) async {
-  final finder = find.byKey(const Key('tab_actor'));
-  expect(finder, findsOneWidget, reason: 'tab_actor must be mounted');
-  await tester.tap(finder);
-  await tester.pumpAndSettle(const Duration(milliseconds: 250));
+  final deadline = DateTime.now().add(const Duration(seconds: 1) * healthTimeoutSec);
+  final finder = find.byKey(const Key('card_actor_get_settings'));
+  while (finder.evaluate().isEmpty && DateTime.now().isBefore(deadline)) {
+    await tester.pump(const Duration(milliseconds: 250));
+  }
+  expect(finder, findsOneWidget, reason: 'inline Actor panel must be mounted');
+}
+
+/// Wait until [sendKey] is enabled. Send stays disabled until OtaCollector
+/// has advertised its topics (readyNotifier) — "connected" in the header
+/// comes earlier, so tapping right away would be a no-op.
+Future<void> _waitSendEnabled(WidgetTester tester, Key sendKey) async {
+  final deadline = DateTime.now().add(const Duration(seconds: 1) * healthTimeoutSec);
+  while (DateTime.now().isBefore(deadline)) {
+    final w = tester.widget<ButtonStyleButton>(find.byKey(sendKey));
+    if (w.onPressed != null) return;
+    await tester.pump(const Duration(milliseconds: 250));
+  }
+  throw TimeoutException('$sendKey stayed disabled for ${healthTimeoutSec}s');
 }
 
 /// Drive a single Actor card end-to-end:
@@ -75,14 +92,20 @@ Future<String> sendActorCard(
   Key? valueKey,
   String? valueText,
 }) async {
+  // The cards sit in a scrollable column — bring each target on screen
+  // before touching it so taps are not swallowed by off-screen widgets.
+  await tester.ensureVisible(find.byKey(appNameKey));
   await tester.enterText(find.byKey(appNameKey), appName);
   await tester.pump();
 
   if (valueKey != null) {
+    await tester.ensureVisible(find.byKey(valueKey));
     await tester.enterText(find.byKey(valueKey), valueText ?? '');
     await tester.pump();
   }
 
+  await tester.ensureVisible(find.byKey(sendKey));
+  await _waitSendEnabled(tester, sendKey);
   await tester.tap(find.byKey(sendKey));
   await tester.pump();   // setState → 'Sending...'
 

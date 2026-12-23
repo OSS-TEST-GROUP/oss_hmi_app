@@ -231,12 +231,19 @@ def render(records, out_dir, appended):
         for k, v in e.items():
             tt[k] += v
         lp, bp = pct(e.get('lh', 0), e.get('lf', 0)), pct(e.get('bh', 0), e.get('bf', 0))
-        cls, label = health(lp, sum(e.get(s, 0) for s in SEV))
+        issues = sum(e.get(s, 0) for s in SEV)
+        if e.get('lf', 0):
+            cls, label = health(lp, issues)
+            cov_cells = f'<td class="num">{lp:.1f}%</td><td class="num">{bp:.1f}%</td>'
+        else:
+            # 단위테스트 매트릭스에서 뺀 앱(정적분석만 함) — 0% 로 그리면 "주의" 로 오해된다.
+            cls, label = ('bad', '주의') if issues else ('normal', '분석만')
+            cov_cells = '<td class="num">–</td><td class="num">–</td>'
         p.append(
             f'<tr><td>{html.escape(app)}</td>'
             + ''.join(f'<td class="num">{e.get(s, 0)}</td>' for s in SEV)
-            + f'<td class="num">{lp:.1f}%</td><td class="num">{bp:.1f}%</td>'
-            f'<td class="{cls}">{label}</td></tr>')
+            + cov_cells
+            + f'<td class="{cls}">{label}</td></tr>')
     lp, bp = pct(tt['lh'], tt['lf']), pct(tt['bh'], tt['bf'])
     cls, label = health(lp, sum(tt[s] for s in SEV))
     p.append('<tr class="total"><td>전체</td>'

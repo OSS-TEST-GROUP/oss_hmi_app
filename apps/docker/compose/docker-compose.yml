@@ -64,6 +64,8 @@ services:
       XDG_CACHE_HOME: /tmp/.cache
     volumes:
       - ../../adsw_monitor:/workspace/app
+      # path dep ../hmi_log (공통 로그) — 앱이 /workspace/app 이므로 /workspace/hmi_log
+      - ../../hmi_log:/workspace/hmi_log
       - ../../output:/workspace/output
     profiles: [ build ]
 
@@ -78,6 +80,8 @@ services:
       XDG_CACHE_HOME: /tmp/.cache
     volumes:
       - ../../adsw_monitor:/workspace/app
+      # path dep ../hmi_log (공통 로그) — 앱이 /workspace/app 이므로 /workspace/hmi_log
+      - ../../hmi_log:/workspace/hmi_log
       - ../../output:/workspace/output
     profiles: [ build ]
 
@@ -205,6 +209,8 @@ services:
       XDG_CACHE_HOME: /tmp/.cache
     volumes:
       - ../../diag_monitor:/workspace/app
+      # path dep ../hmi_log (공통 로그) — 앱이 /workspace/app 이므로 /workspace/hmi_log
+      - ../../hmi_log:/workspace/hmi_log
       - ../../output:/workspace/output
     profiles: [ build ]
 
@@ -219,6 +225,8 @@ services:
       XDG_CACHE_HOME: /tmp/.cache
     volumes:
       - ../../diag_monitor:/workspace/app
+      # path dep ../hmi_log (공통 로그) — 앱이 /workspace/app 이므로 /workspace/hmi_log
+      - ../../hmi_log:/workspace/hmi_log
       - ../../output:/workspace/output
     profiles: [ build ]
 
@@ -336,6 +344,8 @@ services:
       XDG_CACHE_HOME: /tmp/.cache
     volumes:
       - ../../ota_monitor:/workspace/app
+      # path dep ../hmi_log (공통 로그) — 앱이 /workspace/app 이므로 /workspace/hmi_log
+      - ../../hmi_log:/workspace/hmi_log
       - ../../output:/workspace/output
     profiles: [ build ]
 
@@ -350,6 +360,8 @@ services:
       XDG_CACHE_HOME: /tmp/.cache
     volumes:
       - ../../ota_monitor:/workspace/app
+      # path dep ../hmi_log (공통 로그) — 앱이 /workspace/app 이므로 /workspace/hmi_log
+      - ../../hmi_log:/workspace/hmi_log
       - ../../output:/workspace/output
     profiles: [ build ]
 
@@ -469,6 +481,8 @@ services:
       XDG_CACHE_HOME: /tmp/.cache
     volumes:
       - ../../lfc_monitor:/workspace/app
+      # path dep ../hmi_log (공통 로그) — 앱이 /workspace/app 이므로 /workspace/hmi_log
+      - ../../hmi_log:/workspace/hmi_log
       - ../../output:/workspace/output
     profiles: [ build ]
 
@@ -483,6 +497,8 @@ services:
       XDG_CACHE_HOME: /tmp/.cache
     volumes:
       - ../../lfc_monitor:/workspace/app
+      # path dep ../hmi_log (공통 로그) — 앱이 /workspace/app 이므로 /workspace/hmi_log
+      - ../../hmi_log:/workspace/hmi_log
       - ../../output:/workspace/output
     profiles: [ build ]
 
@@ -602,6 +618,8 @@ services:
       XDG_CACHE_HOME: /tmp/.cache
     volumes:
       - ../../vehicle_data_app:/workspace/app
+      # path dep ../hmi_log (공통 로그) — 앱이 /workspace/app 이므로 /workspace/hmi_log
+      - ../../hmi_log:/workspace/hmi_log
       - ../../output:/workspace/output
     profiles: [ build ]
 
@@ -616,6 +634,8 @@ services:
       XDG_CACHE_HOME: /tmp/.cache
     volumes:
       - ../../vehicle_data_app:/workspace/app
+      # path dep ../hmi_log (공통 로그) — 앱이 /workspace/app 이므로 /workspace/hmi_log
+      - ../../hmi_log:/workspace/hmi_log
       - ../../output:/workspace/output
     profiles: [ build ]
 
@@ -736,6 +756,8 @@ services:
       XDG_CACHE_HOME: /tmp/.cache
     volumes:
       - ../../hmi_launcher:/workspace/apps/hmi_launcher
+      # pubspec path dep: 공통 로그(런처·임베드 앱 모두 씀)
+      - ../../hmi_log:/workspace/apps/hmi_log
       - ../../ota_monitor:/workspace/apps/ota_monitor
       - ../../adsw_monitor:/workspace/apps/adsw_monitor
       # pubspec path dep since adsw_monitor 의 진단 탭이 diag_monitor 로 분리됨
@@ -764,6 +786,8 @@ services:
       XDG_CACHE_HOME: /tmp/.cache
     volumes:
       - ../../hmi_launcher:/workspace/apps/hmi_launcher
+      # pubspec path dep: 공통 로그(런처·임베드 앱 모두 씀)
+      - ../../hmi_log:/workspace/apps/hmi_log
       - ../../ota_monitor:/workspace/apps/ota_monitor
       - ../../adsw_monitor:/workspace/apps/adsw_monitor
       # pubspec path dep since adsw_monitor 의 진단 탭이 diag_monitor 로 분리됨

@@ -52,8 +52,6 @@ services:
   - "-e"
   - XDG_RUNTIME_DIR=/run/user/1000
   - "-e"
-  - LAUNCHER_BOT_ENABLED=0
-  - "-e"
   - RVIZ2_MONITOR_CONFIG=/app/config/rviz2_panel.json
   # 앱 표시/숨김 영속 — rviz2_panel 은 기본 숨김(kDefaultDisabled)이라 보드처럼
   # XDG_CONFIG_HOME 을 마운트해 app_visibility.json 으로 켜 준다.

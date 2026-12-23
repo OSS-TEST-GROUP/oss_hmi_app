@@ -9,7 +9,7 @@ MMF **OTA Manager** 를 관측·조작하는 운영/진단 콘솔 (rosbridge 경
 - 상세 사용법: [USAGE.md](USAGE.md)
 
 ## Standalone 빌드
-> `apps/` 에서 실행. 상세·멀티아치·registry: [docker/docs/DOCKER_GUIDE.md](docker/docs/DOCKER_GUIDE.md)
+> `apps/` 에서 실행. 상세·멀티아치·registry: [docker/docs/DOCKER_GUIDE.md](../docker/docs/DOCKER_GUIDE.md)
 
 ```bash
 # x86_64 (dev)
@@ -29,7 +29,7 @@ docker compose -f docker/compose/docker-compose.yml up ota_monitor
 # (선택) OTA Manager mock 과 함께 로컬 검증
 docker compose -f docker/compose/docker-compose.yml up ota_manager_mock ota_monitor
 ```
-- 보드(AGL) 배포/자동시작: [../../docs/build-install-run-guide.md](../../docs/build-install-run-guide.md), [../../docs/board-autostart-guide.md](../../docs/board-autostart-guide.md)
+- 보드(AGL) 배포/자동시작: [../../docs/build-install-run-guide.md](../../docs/build-install-run-guide.md), [../../docs/board/autostart-guide.md](../../docs/board/autostart-guide.md)
 - 통합 테스트: [integration_test/INTEGRATION_TEST_GUIDE.md](integration_test/INTEGRATION_TEST_GUIDE.md)
 
 ## 설정 (config.json)
@@ -38,4 +38,4 @@ docker compose -f docker/compose/docker-compose.yml up ota_manager_mock ota_moni
 - 런타임 편집(Settings): rosbridge URL·Theme
 
 ## 문서
-- 사용법: [USAGE.md](USAGE.md) · 빌드/배포 상세: [docker/docs/DOCKER_GUIDE.md](docker/docs/DOCKER_GUIDE.md)
+- 사용법: [USAGE.md](USAGE.md) · 빌드/배포 상세: [docker/docs/DOCKER_GUIDE.md](../docker/docs/DOCKER_GUIDE.md)

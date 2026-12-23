@@ -20,7 +20,6 @@ body:
         - hmi_launcher
         - lfc_monitor
         - ota_monitor
-        - oss_launcher_bot
         - vehicle_data_test
         - "공통·인프라 / Common·Infra"
         - "전반·기타 / General·Other"

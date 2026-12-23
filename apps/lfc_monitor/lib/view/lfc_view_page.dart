@@ -100,24 +100,34 @@ class _LfcViewPageState extends State<LfcViewPage> {
               ),
             ),
             const SizedBox(width: 16),
-            Obx(() => Text(
-                  _collector.connected.value
-                      ? '● connected'
-                      : '○ disconnected',
-                  style: TextStyle(
-                    color: _collector.connected.value
-                        ? p.success
-                        : p.subtext,
-                    fontSize: 12,
-                  ),
-                )),
+            // 상태·URL 은 좁은 폭에서 줄어들며 말줄임한다 — 고정 폭이면 앱바 제목
+            // 줄이 넘친다(약 840px 미만).
+            Flexible(
+              child: Obx(() => Text(
+                    _collector.connected.value
+                        ? '● connected'
+                        : '○ disconnected',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      color: _collector.connected.value
+                          ? p.success
+                          : p.error,
+                      fontSize: 12,
+                    ),
+                  )),
+            ),
             const SizedBox(width: 12),
             // Mirror live RosKeeper URL so it tracks Settings edits.
-            AnimatedBuilder(
-              animation: _keeperHolder,
-              builder: (_, __) => Text(
-                _keeperHolder.current.cfg.rosUrl.toString(),
-                style: TextStyle(color: p.subtext, fontSize: 11),
+            Flexible(
+              child: AnimatedBuilder(
+                animation: _keeperHolder,
+                builder: (_, __) => Text(
+                  _keeperHolder.current.cfg.rosUrl.toString(),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(color: p.subtext, fontSize: 11),
+                ),
               ),
             ),
           ],
@@ -138,6 +148,8 @@ class _LfcViewPageState extends State<LfcViewPage> {
       ),
       body: Column(
         children: [
+          _buildDisconnectedBanner(p),
+          _buildLastErrorBanner(p),
           _buildMultiSourceBanner(p),
           Expanded(
             child: LayoutBuilder(
@@ -188,27 +200,73 @@ class _LfcViewPageState extends State<LfcViewPage> {
     return Obx(() {
       final w = _collector.multiSourceWarning.value;
       if (w == null) return const SizedBox.shrink();
-      return Container(
-        width: double.infinity,
-        color: p.errorBg,
-        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-        child: Row(
-          children: [
-            Icon(Icons.warning_amber_rounded, color: p.error, size: 18),
-            const SizedBox(width: 8),
-            Expanded(
-              child: Text(
-                w,
-                key: const Key('banner_multi_source'),
-                style: TextStyle(
-                    color: p.error, fontSize: 12, fontWeight: FontWeight.w500),
-              ),
-            ),
-          ],
-        ),
+      return _banner(p, const Key('banner_multi_source'),
+          Icons.warning_amber_rounded, w);
+    });
+  }
+
+  /// 연결이 끊긴 동안 보이는 배너 — 화면의 상태가 최신이 아니고 명령을 보낼 수 없음을 알린다.
+  Widget _buildDisconnectedBanner(LfcPalette p) {
+    return Obx(() {
+      if (_collector.connected.value) return const SizedBox.shrink();
+      final last = _collector.lastReceivedAt.value;
+      final since = last == null
+          ? ''
+          : ' (마지막 수신 ${_hhmmss(last)})';
+      return _banner(
+        p,
+        const Key('banner_disconnected'),
+        Icons.cloud_off,
+        'rosbridge 연결이 끊겼습니다$since — 아래 상태는 최신이 아닐 수 있고, '
+        '다시 연결될 때까지 Start/Stop 을 보낼 수 없습니다.',
       );
     });
   }
+
+  /// 마지막 명령 오류(연결 끊김으로 막힌 명령, 컨테이너 미실행으로 막힌 Start, 서버 거절 등).
+  Widget _buildLastErrorBanner(LfcPalette p) {
+    return Obx(() {
+      final e = _collector.lastError.value;
+      if (e == null) return const SizedBox.shrink();
+      return _banner(p, const Key('banner_last_error'), Icons.error_outline, e,
+          onClose: () => _collector.lastError.value = null);
+    });
+  }
+
+  Widget _banner(LfcPalette p, Key key, IconData icon, String text,
+      {VoidCallback? onClose}) {
+    return Container(
+      width: double.infinity,
+      color: p.errorBg,
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+      child: Row(
+        children: [
+          Icon(icon, color: p.error, size: 18),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Text(
+              text,
+              key: key,
+              style: TextStyle(
+                  color: p.error, fontSize: 12, fontWeight: FontWeight.w500),
+            ),
+          ),
+          if (onClose != null)
+            IconButton(
+              key: Key('${(key as ValueKey).value}_close'),
+              icon: Icon(Icons.close, color: p.error, size: 16),
+              visualDensity: VisualDensity.compact,
+              onPressed: onClose,
+            ),
+        ],
+      ),
+    );
+  }
+
+  static String _hhmmss(DateTime t) =>
+      '${t.hour.toString().padLeft(2, '0')}:'
+      '${t.minute.toString().padLeft(2, '0')}:'
+      '${t.second.toString().padLeft(2, '0')}';
 
   void _showSettingsDialog(BuildContext context, LfcPalette p) {
     showDialog<void>(

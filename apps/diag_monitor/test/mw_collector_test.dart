@@ -75,6 +75,7 @@
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:get/get.dart';
+import 'package:hmi_log/hmi_log.dart';
 import 'package:mocktail/mocktail.dart';
 import 'package:roslibdart/roslibdart.dart';
 
@@ -482,6 +483,180 @@ void main() {
       when(() => infoReqTopic.advertise()).thenThrow(Exception('advertise error'));
       await collector.refreshOnce();
       expect(collector.lastError.value, isNotEmpty);
+    });
+  });
+
+  group('끊김·무응답을 운영자에게 알린다', () {
+    test('연결이 끊긴 채 새로고침하면 요청을 보내지 않고 사유를 남긴다', () async {
+      collector.onInit();
+      await waitForBind();
+      when(() => mockRos.status).thenReturn(Status.closed);
+
+      await collector.refreshOnce();
+
+      verifyNever(() => infoListReqTopic.publish(any()));
+      expect(collector.lastError.value, contains('rosbridge is disconnected'));
+    });
+
+    test('목록 응답이 기한 안에 오지 않으면 응답 없음을 알린다', () async {
+      collector.onInit();
+      await waitForBind();
+
+      await collector.refreshOnce();
+      expect(collector.lastError.value, isNull);
+
+      await Future<void>.delayed(
+          MwCollector.listResponseTimeout + const Duration(milliseconds: 300));
+      expect(collector.lastError.value, contains('No diagnostic list response'));
+    });
+
+    test('기다리지 않던 응답은 다른 오류 문구를 지우지 않는다', () async {
+      collector.onInit();
+      await waitForBind();
+      collector.lastError.value = 'Refresh failed — rosbridge is disconnected.';
+      await infoListHandler(<String, dynamic>{'diag_codes': [], 'diag_names': []});
+      expect(collector.lastError.value, contains('rosbridge is disconnected'));
+    });
+
+    test('연결을 다시 정리하면(재바인딩) 옛 요청의 응답 대기를 버린다', () async {
+      collector.onInit();
+      await waitForBind();
+      await collector.refreshOnce();
+      // 연결이 끊겨 watchdog 이 통신 객체를 정리한다.
+      when(() => mockRos.status).thenReturn(Status.closed);
+      await Future<void>.delayed(const Duration(milliseconds: 800));
+      when(() => mockRos.status).thenReturn(Status.connected);
+      await Future<void>.delayed(
+          MwCollector.listResponseTimeout + const Duration(milliseconds: 300));
+      expect(collector.lastError.value, isNull);
+    });
+
+    test('목록 응답이 오면 응답 없음 알림을 띄우지 않는다', () async {
+      collector.onInit();
+      await waitForBind();
+
+      await collector.refreshOnce();
+      await infoListHandler(<String, dynamic>{
+        'diag_codes': [1],
+        'diag_names': ['cpu'],
+      });
+      await Future<void>.delayed(
+          MwCollector.listResponseTimeout + const Duration(milliseconds: 300));
+      expect(collector.lastError.value, isNull);
+    });
+  });
+
+  group('로그: 형식·수준', () {
+    List<LogRecord> logs() =>
+        HmiLog.buffer.records.where((r) => r.tag == 'diag').toList();
+    Iterable<String> lines(LogLevel level) =>
+        logs().where((r) => r.level == level).map((r) => r.message);
+
+    setUp(() async {
+      await HmiLog.reset();
+      HmiLog.console = false;
+      collector.onInit();
+      await waitForBind();
+      HmiLog.buffer.clear();
+    });
+    tearDown(HmiLog.reset);
+
+    Future<void> list(Map<int, String> items) => infoListHandler(<String, dynamic>{
+          'diag_codes': items.keys.toList(),
+          'diag_names': items.values.toList(),
+        });
+    Future<void> info(int code, {int ret = 1, int? status, String? message}) =>
+        infoRespHandler(<String, dynamic>{
+          'diag_code': code,
+          'ret_code': ret,
+          if (status != null) 'status': status,
+          if (message != null) 'message': message,
+        });
+
+    test('목록·상세 응답: 원본 덤프 없이 요약 한 줄 + 처음 본 FATAL 은 F', () async {
+      await list({1: 'cpu', 2: 'front camera'});
+      await info(1, status: 1);
+      await info(2, status: 2, message: 'no frame');
+
+      expect(lines(LogLevel.info), contains('response: info list count=2'));
+      expect(lines(LogLevel.fatal).single,
+          'diag: status code=2 name="front camera" status=FATAL message="no frame"');
+      // 처음 본 PASS 는 개별 줄 없이 요약에만 든다.
+      expect(logs().where((r) => r.message.contains('name=cpu')), isEmpty);
+      expect(lines(LogLevel.info).last, 'diag: summary total=2 pass=1 fatal=1');
+      expect(logs().any((r) => r.message.contains('{')), isFalse,
+          reason: '원본 map 을 그대로 찍지 않는다');
+    });
+
+    test('다음 조회에서 상태가 바뀐 항목만 from/to 로 남긴다', () async {
+      await list({1: 'cpu', 2: 'gnss'});
+      await info(1, status: 1);
+      await info(2, status: 1);
+      HmiLog.buffer.clear();
+
+      await list({1: 'cpu', 2: 'gnss'});
+      await info(1, status: 1);
+      await info(2, status: 3);
+
+      expect(lines(LogLevel.warn).single,
+          'diag: status changed code=2 name=gnss from=PASS to=WARNING');
+      expect(logs().where((r) => r.message.contains('name=cpu')), isEmpty);
+    });
+
+    test('ret=FAIL 은 E, 목록에 없는 code 는 W', () async {
+      await list({1: 'cpu'});
+      await info(1, ret: 2, message: 'timeout');
+      await info(99, status: 1);
+
+      expect(lines(LogLevel.error).single,
+          'response: info failed code=1 name=cpu ret=FAIL message=timeout');
+      expect(lines(LogLevel.warn), contains('response: unknown code code=99'));
+    });
+
+    test('기한 안에 상세 응답이 안 온 항목을 W 로 알리고 요약을 남긴다', () async {
+      await list({1: 'cpu', 2: 'gnss', 3: 'lidar'});
+      await info(2, status: 1);
+      await Future<void>.delayed(
+          MwCollector.listResponseTimeout + const Duration(milliseconds: 300));
+
+      expect(lines(LogLevel.warn),
+          contains('response: missing count=2 after=5s codes=1,3'));
+      expect(lines(LogLevel.info).last, 'diag: summary total=3 none=2 pass=1');
+    });
+
+    test('알림: FATAL 은 F, WARNING 은 W, 보안 알림은 security 줄을 더한다', () async {
+      await notificationHandler(<String, dynamic>{
+        'diag_code': 7,
+        'diag_name': 'camera',
+        'status': 'FATAL',
+        'message': 'no frame',
+      });
+      await notificationHandler(<String, dynamic>{
+        'diag_code': 8,
+        'diag_name': 'security_mgr',
+        'status': 3,
+        'source_message_name': 'SecurityEvent',
+      });
+
+      expect(lines(LogLevel.fatal).single,
+          'notify: received code=7 name=camera status=FATAL message="no frame"');
+      expect(lines(LogLevel.warn), [
+        'notify: received code=8 name=security_mgr status=WARNING source=SecurityEvent',
+        'security: event code=8 name=security_mgr',
+      ]);
+    });
+
+    test('알림으로 바뀐 상태는 다음 조회에서 다시 남기지 않는다', () async {
+      await list({7: 'camera'});
+      await info(7, status: 1);
+      await notificationHandler(<String, dynamic>{
+        'diag_code': 7, 'diag_name': 'camera', 'status': 2,
+      });
+      HmiLog.buffer.clear();
+
+      await list({7: 'camera'});
+      await info(7, status: 2);
+      expect(lines(LogLevel.fatal), isEmpty);
     });
   });
 }

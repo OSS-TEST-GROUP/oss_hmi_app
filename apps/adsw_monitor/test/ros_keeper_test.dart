@@ -6,6 +6,7 @@ import 'package:adsw_monitor/config/app_config.dart';
 import 'package:adsw_monitor/ros_keeper.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:get/get.dart';
+import 'package:hmi_log/hmi_log.dart';
 import 'package:mocktail/mocktail.dart';
 import 'package:roslibdart/roslibdart.dart';
 
@@ -57,6 +58,28 @@ void main() {
           topicFactory: topicFactory ?? (_, __, ___) => mockTopic,
           timerFactory: timerFactory,
         );
+
+    test('연결은 link: up(I), 살아 있던 연결이 끊기면 link: down(W) 한 번만 남긴다', () async {
+      await HmiLog.reset();
+      HmiLog.console = false;
+      addTearDown(HmiLog.reset);
+      final keeper = makeKeeper(timerFactory: (d, cb) => Timer(const Duration(days: 1), () {}));
+      addTearDown(keeper.stop);
+
+      await keeper.start();
+      statusCtrl.add(Status.connected);
+      await Future<void>.delayed(Duration.zero);
+      statusCtrl.add(Status.closed);
+      statusCtrl.add(Status.errored);
+      await Future<void>.delayed(Duration.zero);
+
+      final logs = HmiLog.buffer.records.where((r) => r.tag == 'adsw').toList();
+      String only(LogLevel l) => logs.where((r) => r.level == l).single.message;
+      expect(logs.where((r) => r.level == LogLevel.info).map((r) => r.message),
+          contains('link: up url=ws://dummy-ros:9090'));
+      expect(only(LogLevel.warn), 'link: down url=ws://dummy-ros:9090 status=closed');
+      expect(logs.any((r) => r.message.startsWith('RECON')), isFalse);
+    });
 
     test('ros getter throws before start', () {
       final keeper = makeKeeper();
@@ -157,13 +180,34 @@ void main() {
         rosFactory: (_) => factoryCount++ == 0 ? disconnectedRos : reconnectedRos,
       );
 
+      await HmiLog.reset();
+      HmiLog.console = false;
+      addTearDown(HmiLog.reset);
+
       await keeper.start();
       await Future<void>.delayed(const Duration(milliseconds: 1200));
+      // 다시 만든 Ros 의 상태 스트림도 같은 로그 경로를 탄다.
+      reconCtrl.add(Status.connected);
+      reconCtrl.addError(Exception('stream broke'));
+      await Future<void>.delayed(Duration.zero);
       await keeper.stop();
 
       await disCtrl.close();
       await reconCtrl.close();
+      await Future<void>.delayed(Duration.zero);
       expect(factoryCount, greaterThanOrEqualTo(2));
+
+      final logs = HmiLog.buffer.records.where((r) => r.tag == 'adsw').toList();
+      expect(logs.any((r) => r.message == 'link: socket recreated reason="close failed"'), isTrue);
+      expect(
+          logs.any((r) =>
+              r.level == LogLevel.debug && r.message.startsWith('link: close failed error=')),
+          isTrue);
+      expect(
+          logs.any((r) =>
+              r.level == LogLevel.warn && r.message.contains('link: status stream error')),
+          isTrue,
+          reason: '스트림 오류는 경고로 남는다');
     });
 
     test('reconnectPoll triggers kick when ros is not stable connected', () async {

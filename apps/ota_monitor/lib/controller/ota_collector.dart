@@ -1,10 +1,11 @@
 import 'dart:async';
+import 'dart:convert';
 import 'package:flutter/foundation.dart';
 import 'package:get/get.dart';
 import 'package:roslibdart/roslibdart.dart';
 
 import 'package:ota_monitor/data/ota_data.dart';
-import 'package:ota_monitor/logging/app_log.dart';
+import 'package:hmi_log/hmi_log.dart';
 
 enum OtaRequestKind {
   getSettings,
@@ -74,6 +75,12 @@ class OtaCollector extends GetxController {
   /// Widget tests flip this off to avoid 'Timer is still pending' failures.
   final bool autoStartTimers;
 
+  /// How often the App List re-queries the Manager while connected (GetAppList
+  /// + GetAppUpdateState for every app), so new apps, removed clients and
+  /// Synced/OutOfSync changes show up without pressing refresh.
+  /// Duration.zero disables it. Needs [autoStartTimers].
+  final Duration appListRefreshInterval;
+
   OtaCollector({
     Topic Function(Ros ros, String name, String type)? topicFactory,
     this.requestTimeout = const Duration(seconds: 30),
@@ -81,6 +88,7 @@ class OtaCollector extends GetxController {
     this.watchdogInterval = const Duration(seconds: 1),
     this.initialApps = const [],
     this.autoStartTimers = true,
+    this.appListRefreshInterval = const Duration(seconds: 10),
   }) : topicFactory = topicFactory ??
             ((ros, name, type) => Topic(ros: ros, name: name, type: type)) {
     // Seed the app list immediately so the UI has something to show while
@@ -150,8 +158,10 @@ class OtaCollector extends GetxController {
 
   bool _setup = false;
   Ros? _boundRos;
+  StreamSubscription<Status>? _boundStatusSub;
   Timer? _watchdog;
   Timer? _timeoutSweeper;
+  Timer? _appListRefresher;
 
   /// F009 SHOULD #1: flips to `true` once `_start` has finished subscribing
   /// and advertising the Actor topics. The Actor tab listens to this so its
@@ -188,6 +198,8 @@ class OtaCollector extends GetxController {
       if (!Get.isRegistered<Ros>()) return;
       final r = _ros;
       if (_boundRos == r && _setup) return;
+      // Rebinding on a dead link would only fail (or look ready while it isn't)
+      if (r.status != Status.connected) return;
       _start(r);
     });
 
@@ -195,12 +207,21 @@ class OtaCollector extends GetxController {
     _timeoutSweeper = Timer.periodic(timeoutSweepInterval, (_) {
       sweepExpiredRequests();
     });
+
+    if (appListRefreshInterval > Duration.zero) {
+      _appListRefresher = Timer.periodic(appListRefreshInterval, (_) {
+        // 연결이 없으면 건너뛴다 — _publish 가 끊긴 상태마다 SnackBar 를 띄운다
+        if (isReady) requestAppList();
+      });
+    }
   }
 
   @override
   void onClose() {
     _watchdog?.cancel();
     _timeoutSweeper?.cancel();
+    _appListRefresher?.cancel();
+    _boundStatusSub?.cancel();
     _errorCtrl.close();
     _responseCtrl.close();
     readyNotifier.dispose();
@@ -270,7 +291,7 @@ class OtaCollector extends GetxController {
 
       _setup = true;
       readyNotifier.value = true;
-      appLog('[OTA] Topics subscribed & advertised');
+      HmiLog.i('ota', 'OTA Topics subscribed & advertised');
 
       // F004: auto-request settings/state for each initialApps entry.
       for (final name in initialApps) {
@@ -278,17 +299,29 @@ class OtaCollector extends GetxController {
         requestAppState(name);
       }
       if (initialApps.isNotEmpty) {
-        appLog('[OTA] Auto-requested initial apps: $initialApps');
+        HmiLog.i('ota', 'OTA Auto-requested initial apps: $initialApps');
       }
+
+      // A drop on the bound Ros clears ready at once. Before, Send stayed
+      // enabled until the watchdog noticed a *new* Ros, so a request sent right
+      // after a reconnect went out on the dead binding and timed out — and a
+      // reconnect on the same Ros instance (rosbridge restarted, subscriptions
+      // gone) was never rebound at all (2026-10-31).
+      await _boundStatusSub?.cancel();
+      _boundStatusSub = r.statusStream.listen((s) {
+        if (s == Status.connected || !identical(_boundRos, r)) return;
+        _setup = false;
+        readyNotifier.value = false;
+      });
     } catch (e) {
-      appLog('[OTA] _start error: $e', level: 'error');
+      HmiLog.e('ota', 'OTA _start error: $e');
     }
   }
 
   // ── Response handlers ────────────────────────────────────────────────────
 
   void onSettingsResponse(Map<String, dynamic> msg) {
-    appLog('[OTA] GetAppUpdateSettingsResponse: $msg');
+    HmiLog.d('ota', 'OTA GetAppUpdateSettingsResponse: $msg');
     final matched = _matchAndRemove(msg, OtaRequestKind.getSettings);
     final appName = (msg['app_name'] as String?) ?? matched?.appName;
     final appSettings = msg['app_settings'] as String?;
@@ -304,7 +337,7 @@ class OtaCollector extends GetxController {
   }
 
   void onSetSettingsResponse(Map<String, dynamic> msg) {
-    appLog('[OTA] SetAppUpdateSettingsResponse: $msg');
+    HmiLog.d('ota', 'OTA SetAppUpdateSettingsResponse: $msg');
     final matched = _matchAndRemove(msg, OtaRequestKind.setSettings);
     final retCode = msg['ret_code'] as int?;
     final appName = (msg['app_name'] as String?) ?? matched?.appName;
@@ -318,7 +351,7 @@ class OtaCollector extends GetxController {
   }
 
   void onStateResponse(Map<String, dynamic> msg) {
-    appLog('[OTA] GetAppUpdateStateResponse: $msg');
+    HmiLog.d('ota', 'OTA GetAppUpdateStateResponse: $msg');
     final matched = _matchAndRemove(msg, OtaRequestKind.getState);
     final appName = (msg['app_name'] as String?) ?? matched?.appName;
     final appStateInfo = msg['app_state_info'] as String?;
@@ -327,13 +360,14 @@ class OtaCollector extends GetxController {
     if (appName != null) {
       topicData['${appName}_state'] = appStateInfo ?? '';
       topicData['${appName}_state_ret'] = ReturnValue.fromInt(retCode);
-      _updateAppList(appName, state: appStateInfo);
+      _updateAppList(appName,
+          state: appStateInfo, status: syncStatusOf(appStateInfo));
     }
     _emitResponse(OtaRequestKind.getState, msg, matched?.id, appName, retCode);
   }
 
   void onUpdateResponse(Map<String, dynamic> msg) {
-    appLog('[OTA] SetAppUpdateResponse: $msg');
+    HmiLog.d('ota', 'OTA SetAppUpdateResponse: $msg');
     final matched = _matchAndRemove(msg, OtaRequestKind.setUpdate);
     final appName = (msg['app_name'] as String?) ?? matched?.appName;
     final retCode = msg['ret_code'] as int?;
@@ -355,13 +389,34 @@ class OtaCollector extends GetxController {
   /// owns its own dedicated subscription via ClientServiceController for
   /// the App Update Status card.
   void onNotifyStatus(Map<String, dynamic> msg) {
-    appLog('[OTA] NotifyAppUpdateStatus: $msg');
+    HmiLog.d('ota', 'OTA NotifyAppUpdateStatus: $msg');
     final appName = msg['app_name'] as String?;
     final status = msg['status'] as String?;
     if (appName != null && status != null) {
       topicData['${appName}_status'] = status;
       _updateAppList(appName, status: status);
+      // 알림의 status 는 sync 작업 단계(Running/Succeeded/…)다. 끝나면 실제 sync 상태
+      // (Synced/OutOfSync)를 다시 물어 목록이 그 값으로 남게 한다.
+      if (status != 'Running') requestAppState(appName);
     }
+  }
+
+  /// Sync status ("Synced", "OutOfSync", …) from a GetAppUpdateStateResponse
+  /// app_state_info JSON, or null when it has none. Without this the App List
+  /// tiles stayed "Unknown" until a NotifyAppUpdateStatus arrived — which only
+  /// happens after a SetAppUpdate.
+  static String? syncStatusOf(String? appStateInfo) {
+    if (appStateInfo == null || appStateInfo.isEmpty) return null;
+    try {
+      final decoded = jsonDecode(appStateInfo);
+      if (decoded is Map && decoded['status'] is String) {
+        final status = decoded['status'] as String;
+        return status.isEmpty ? null : status;
+      }
+    } on FormatException {
+      // 매니저가 JSON 이 아닌 값을 주면 상태는 그대로 둔다
+    }
+    return null;
   }
 
   // ── F023: GetAppList query ───────────────────────────────────────────────
@@ -373,7 +428,7 @@ class OtaCollector extends GetxController {
   int requestAppList() {
     final id = _nextGetAppListId++;
     _publish(_getAppListReqPub, {'id': id});
-    appLog('[OTA] GetAppList request id=$id');
+    HmiLog.i('ota', 'OTA GetAppList request id=$id');
     return id;
   }
 
@@ -388,7 +443,7 @@ class OtaCollector extends GetxController {
   int deleteClient(int clientId) {
     final id = _nextDeleteClientId++;
     _publish(_deleteClientReqPub, {'id': id, 'client_id': clientId});
-    appLog('[OTA] DeleteOtaClientRegistration request id=$id client_id=$clientId');
+    HmiLog.i('ota', 'OTA DeleteOtaClientRegistration request id=$id client_id=$clientId');
     return id;
   }
 
@@ -397,7 +452,7 @@ class OtaCollector extends GetxController {
   void onDeleteClientResponse(Map<String, dynamic> msg) {
     final retCode = msg['ret_code'] as int?;
     final clientId = (msg['client_id'] as num?)?.toInt();
-    appLog('[OTA] DeleteOtaClientRegistrationResponse client_id=$clientId ret=$retCode');
+    HmiLog.i('ota', 'OTA DeleteOtaClientRegistrationResponse client_id=$clientId ret=$retCode');
     if (retCode == ReturnValue.success.value) {
       // Refresh the tree by re-querying the authoritative app list.
       requestAppList();
@@ -420,7 +475,7 @@ class OtaCollector extends GetxController {
             .toList(growable: false) ??
         const <String>[];
 
-    appLog('[OTA] GetAppListResponse apps=${names.length}');
+    HmiLog.i('ota', 'OTA GetAppListResponse apps=${names.length}');
 
     // F023 ac3: replace appList wholesale, but preserve any per-app
     // status/settings/state cached from prior responses. The cache key is
@@ -458,6 +513,10 @@ class OtaCollector extends GetxController {
     clientNamesById.assignAll(newClientNames);
     appListSource.value = 'manager';
     appListGeneration.value = appListGeneration.value + 1;
+    // 목록만으로는 상태가 없다 — 앱마다 sync 상태를 물어 "Unknown" 대신 채운다
+    for (final n in names.toSet()) {
+      requestAppState(n);
+    }
   }
 
   // ── Publish helpers ──────────────────────────────────────────────────────
@@ -468,7 +527,7 @@ class OtaCollector extends GetxController {
   int requestAppSettings(String appName) {
     final id = _registerRequest(appName, OtaRequestKind.getSettings);
     _publish(_settingsReqPub, {'id': id, 'app_name': appName});
-    appLog('[OTA] Requested settings for $appName (id=$id)');
+    HmiLog.i('ota', 'OTA Requested settings for $appName (id=$id)');
     return id;
   }
 
@@ -476,27 +535,29 @@ class OtaCollector extends GetxController {
     final id = _registerRequest(appName, OtaRequestKind.setSettings);
     _publish(_setSettingsReqPub,
         {'id': id, 'app_name': appName, 'app_settings': settingsJson});
-    appLog('[OTA] Set settings for $appName (id=$id)');
+    HmiLog.i('ota', 'OTA Set settings for $appName (id=$id)');
     return id;
   }
 
   int requestAppState(String appName) {
     final id = _registerRequest(appName, OtaRequestKind.getState);
     _publish(_stateReqPub, {'id': id, 'app_name': appName});
-    appLog('[OTA] Requested state for $appName (id=$id)');
+    HmiLog.i('ota', 'OTA Requested state for $appName (id=$id)');
     return id;
   }
 
   int requestUpdate(String appName) {
     final id = _registerRequest(appName, OtaRequestKind.setUpdate);
     _publish(_updateReqPub, {'id': id, 'app_name': appName});
-    appLog('[OTA] Requested update for $appName (id=$id)');
+    HmiLog.i('ota', 'OTA Requested update for $appName (id=$id)');
     return id;
   }
 
   void _publish(Topic? topic, Map<String, dynamic> fields) {
-    if (topic == null) {
-      appLog('[OTA] publish skipped: topic not ready', level: 'warn');
+    // 토픽이 남아 있어도 연결이 끊겼으면(readyNotifier=false) 보내지 않는다. 끊긴 소켓으로도
+    // publish 는 예외 없이 끝나서, 요청이 나간 것처럼 보이고 응답만 오지 않았다.
+    if (topic == null || !isReady) {
+      HmiLog.w('ota', 'OTA publish skipped: not connected');
       if (!_errorCtrl.isClosed) {
         _errorCtrl.add('ROS에 연결되지 않음 — 잠시 후 다시 시도하세요');
       }
@@ -505,7 +566,7 @@ class OtaCollector extends GetxController {
     try {
       topic.publish(fields);
     } catch (e) {
-      appLog('[OTA] publish error: $e', level: 'warn');
+      HmiLog.w('ota', 'OTA publish error: $e');
       if (!_errorCtrl.isClosed) {
         _errorCtrl.add('요청 전송 실패: $e');
       }
@@ -555,12 +616,12 @@ class OtaCollector extends GetxController {
     if (id == null) return null;
     final pending = _pendingRequests[id];
     if (pending == null) {
-      appLog('[OTA] orphan response id=$id (no pending request)', level: 'warn');
+      HmiLog.w('ota', 'OTA orphan response id=$id (no pending request)');
       return null;
     }
     if (pending.kind != expectedKind) {
-      appLog(
-          '[OTA] id=$id kind mismatch (pending=${pending.kind} response=$expectedKind)');
+      HmiLog.w('ota',
+          'OTA id=$id kind mismatch (pending=${pending.kind} response=$expectedKind)');
       return null;
     }
     _pendingRequests.remove(id);
@@ -587,8 +648,8 @@ class OtaCollector extends GetxController {
     });
     for (final id in expired) {
       final p = _pendingRequests.remove(id);
-      appLog(
-          '[OTA] request id=$id timed out after ${requestTimeout.inSeconds}s '
+      HmiLog.w('ota',
+          'OTA request id=$id timed out after ${requestTimeout.inSeconds}s '
           '(app=${p?.appName}, kind=${p?.kind})');
     }
     return expired.length;

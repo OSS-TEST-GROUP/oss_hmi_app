@@ -54,9 +54,12 @@ if ! flutter pub get --enforce-lockfile; then
 │ 로컬에서 `dart pub get` 으로 lock 을 만들면 Flutter SDK 핀(analyzer/meta/
 │ test_api 등)을 보지 않아 어긋납니다. lock 은 **빌더 안에서** 갱신하세요:
 │
-│   cd apps && docker compose -f docker/compose/docker-compose.yml --profile build │     run --rm --entrypoint bash <APP>_builder_x86 │     -c 'cd /workspace/apps/<APP> && flutter pub get'
+│   apps/docker/script/pub-get.sh <APP>       # 이 앱만
+│   apps/docker/script/pub-get.sh            # 전 앱
+│   apps/docker/script/pub-get.sh --check     # 밀기 전 확인 (CI 와 같은 판정)
 │
 │ 그 결과 pubspec.lock 을 커밋한 뒤 다시 빌드하세요.
+│ CI 의 "pubspec.lock 정합성 (전 앱)" job 이 머지 전에 같은 검사를 합니다.
 ╰───────────────────────────────────────────────────────────────────────────────
 EOM
     exit 1

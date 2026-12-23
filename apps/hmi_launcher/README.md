@@ -1,16 +1,15 @@
 # hmi_launcher — Launcher
 
-차량 HMI 의 **런처 셸**. 홈/사이드바 + 프롬프트바 프레임에 monitor 앱들을 **임베드**하고,
-Settings·Manage Apps·(옵션)AI 런처봇을 제공한다. rosbridge 로 MMF 백엔드와 통신.
+차량 HMI 의 **런처 셸**. 상단바 + 앱 레일 + 홈 그리드 프레임에 monitor 앱들을 **임베드**하고,
+Settings·Manage Apps 를 제공한다. rosbridge 로 MMF 백엔드와 통신.
 
 ## 개요
-- **임베드 앱**: `ota_monitor` · `adsw_monitor` · `diag_monitor` · `lfc_monitor` · `rviz2_panel` · `vehicle_data_app` 을 path-dep 로 컴파일 포함(별도 컨테이너 불필요). OTA Monitor 는 기본 숨김(Manage Apps 에서 활성).
+- **임베드 앱**: `ota_monitor` · `adsw_monitor` · `diag_monitor` · `lfc_monitor` · `rviz2_panel` · `vehicle_data_app` 을 path-dep 로 컴파일 포함(별도 컨테이너 불필요). 모든 앱이 기본 표시(Manage Apps 에서 숨김 가능, OTA Monitor 는 v0.3.0 부터 기본 표시).
 - **Settings / Manage Apps**: 연결(rosbridge)·DDS/ROS 도메인 설정(두 평면 분리 및 원격 전파)·Service Mode(NORMAL/OTA) 일괄 전환·앱 테마·시간대·앱 표시/숨김. → [SETTINGS_USAGE.md](SETTINGS_USAGE.md)
-- **AI 런처봇**: v_agentos 데몬 연결 시 활성(상단바 Standard↔AI SDK). 끄려면 `LAUNCHER_BOT_ENABLED=0`.
 - 앱 발견: `HMI_APPS_ROOT` 또는 `/usr/share/flutter/hmi_launcher/<ver>/apps` 의 `<app>/manifest.json` 스캔.
 
 ## Standalone 빌드
-> `apps/` 에서 실행. 상세·멀티아치·registry: [docker/docs/DOCKER_GUIDE.md](docker/docs/DOCKER_GUIDE.md)
+> `apps/` 에서 실행. 상세·멀티아치·registry: [docker/docs/DOCKER_GUIDE.md](../docker/docs/DOCKER_GUIDE.md)
 
 ```bash
 # x86_64 (dev)
@@ -29,7 +28,7 @@ docker buildx build --platform linux/arm64 -f docker/dockerfile/Dockerfile.arm64
 # x86_64 로컬 (NVIDIA GPU 환경: --runtime=nvidia --gpus all, DISPLAY 필요)
 docker compose -f docker/compose/docker-compose.yml up hmi_launcher
 ```
-- **보드(AGL) 배포·자동시작**: [../../docs/build-install-run-guide.md](../../docs/build-install-run-guide.md), [../../docs/board-autostart-guide.md](../../docs/board-autostart-guide.md), [docker/docs/board-default-launcher-setup.md](docker/docs/board-default-launcher-setup.md)
+- **보드(AGL) 배포·자동시작**: [../../docs/build-install-run-guide.md](../../docs/build-install-run-guide.md), [../../docs/board/autostart-guide.md](../../docs/board/autostart-guide.md), [../../docs/board/default-launcher-setup.md](../../docs/board/default-launcher-setup.md)
 - **멀티아치 registry push/pull**: DOCKER_GUIDE §6~§7 (또는 `docker/script/build_multiarch.sh`)
 
 ## 설정 (launcher_config.json)
@@ -40,4 +39,4 @@ docker compose -f docker/compose/docker-compose.yml up hmi_launcher
 ## 문서
 - 설정 사용법: [SETTINGS_USAGE.md](SETTINGS_USAGE.md)
 - 임베드 앱 사용법: [../adsw_monitor/USAGE.md](../adsw_monitor/USAGE.md) · [../diag_monitor/USAGE.md](../diag_monitor/USAGE.md) · [../lfc_monitor/USAGE.md](../lfc_monitor/USAGE.md) · [../ota_monitor/USAGE.md](../ota_monitor/USAGE.md) · [../rviz2_panel/README.md](../rviz2_panel/README.md) · [../vehicle_data_app/README.md](../vehicle_data_app/README.md)
-- 빌드/배포 상세: [docker/docs/DOCKER_GUIDE.md](docker/docs/DOCKER_GUIDE.md)
+- 빌드/배포 상세: [docker/docs/DOCKER_GUIDE.md](../docker/docs/DOCKER_GUIDE.md)

@@ -41,11 +41,10 @@ void main() {
   });
 
   group('AppVisibilityStore.file', () {
-    test('파일 없으면 기본 숨김(ota_monitor/oss_launcher_bot) 적용', () async {
+    test('파일 없으면 ota_monitor 포함 모두 노출', () async {
       final store = AppVisibilityStore.file(tmp.path);
       await store.load();
-      expect(store.isEnabled('ota_monitor'), isFalse);
-      expect(store.isEnabled('oss_launcher_bot'), isFalse);
+      expect(store.isEnabled('ota_monitor'), isTrue);
       expect(store.isEnabled('adsw_monitor'), isTrue);
     });
 
@@ -53,13 +52,20 @@ void main() {
       final s1 = AppVisibilityStore.file(tmp.path);
       await s1.load();
       await s1.disable('adsw_monitor');
-      await s1.enable('ota_monitor'); // 기본 숨김을 명시 노출로
       expect(File('${tmp.path}/app_visibility.json').existsSync(), isTrue);
 
       final s2 = AppVisibilityStore.file(tmp.path);
       await s2.load();
       expect(s2.isEnabled('adsw_monitor'), isFalse);
-      expect(s2.isEnabled('ota_monitor'), isTrue); // persisted 가 기본값 이김
+      expect(s2.isEnabled('ota_monitor'), isTrue);
+    });
+
+    test('예전 기본값 파일({"disabled":["ota_monitor"]})은 그대로 존중', () async {
+      File('${tmp.path}/app_visibility.json')
+          .writeAsStringSync('{"disabled":["ota_monitor"]}');
+      final store = AppVisibilityStore.file(tmp.path);
+      await store.load();
+      expect(store.isEnabled('ota_monitor'), isFalse);
     });
   });
 }

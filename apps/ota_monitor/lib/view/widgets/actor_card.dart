@@ -49,10 +49,30 @@ class ActorCard extends StatefulWidget {
 
 /// Declarative description of one input field on an [ActorCard].
 class ActorCardField {
-  const ActorCardField(this.label, {required this.keyName, this.multiline = false});
+  const ActorCardField(
+    this.label, {
+    required this.keyName,
+    this.multiline = false,
+    this.hintText,
+    this.helperText,
+    this.isRequired = false,
+  });
   final String label;
   final String keyName;
   final bool multiline;
+
+  /// Greyed example shown while the field is empty. It is never sent — a
+  /// pre-filled value would go out on a single Send (2026-12-15: a pre-filled
+  /// "auto-sync on" JSON was one tap away from enabling auto-sync).
+  final String? hintText;
+
+  /// One-line usage hint shown under the field.
+  final String? helperText;
+
+  /// When true, Send refuses to publish while this field is empty and says so.
+  /// Send itself stays enabled: on the AGL board typing into the field did not
+  /// re-enable a disabled Send (2026-12-15), so the check runs on press.
+  final bool isRequired;
 }
 
 class _ActorCardState extends State<ActorCard> {
@@ -69,8 +89,13 @@ class _ActorCardState extends State<ActorCard> {
   @override
   void initState() {
     super.initState();
-    _controllers =
-        widget.fields.map((_) => TextEditingController()).toList(growable: false);
+    _controllers = widget.fields
+        .map((_) => TextEditingController())
+        .toList(growable: false);
+    // onChanged 만으로는 보드의 입력기에서 버튼 상태가 갱신되지 않을 수 있어 값 변경 자체를 듣는다
+    for (final c in _controllers) {
+      c.addListener(_onTextChange);
+    }
     _sub = widget.collector.responses.listen(_onResponse);
     widget.collector.readyNotifier.addListener(_onReadyChange);
     final initial = widget.selectedApp?.value;
@@ -78,6 +103,10 @@ class _ActorCardState extends State<ActorCard> {
       _controllers[0].text = initial;
     }
     widget.selectedApp?.addListener(_onSelectedAppChange);
+  }
+
+  void _onTextChange() {
+    if (mounted) setState(() {});
   }
 
   void _onReadyChange() {
@@ -143,13 +172,24 @@ class _ActorCardState extends State<ActorCard> {
   bool get _canSend {
     if (_inflightId != null) return false;
     if (!widget.collector.isReady) return false;
-    return _controllers.isNotEmpty &&
-        _controllers.first.text.trim().isNotEmpty;
+    if (_controllers.isEmpty || _controllers.first.text.trim().isEmpty) {
+      return false;
+    }
+    return true;
   }
 
   void _onSend() {
     final appName = _controllers.first.text.trim();
     if (appName.isEmpty) return;
+    for (var i = 0; i < widget.fields.length; i++) {
+      if (widget.fields[i].isRequired && _controllers[i].text.trim().isEmpty) {
+        setState(() {
+          _display = '✕ ${widget.fields[i].label} 을(를) 입력하세요 — 보내지 않았습니다';
+          _displayKind = _DisplayKind.businessError;
+        });
+        return;
+      }
+    }
 
     int id;
     switch (widget.kind) {
@@ -237,6 +277,14 @@ class _ActorCardState extends State<ActorCard> {
               decoration: InputDecoration(
                 labelText: widget.fields[i].label,
                 labelStyle: TextStyle(color: p.textTertiary),
+                hintText: widget.fields[i].hintText,
+                hintStyle: TextStyle(color: p.textPlaceholder),
+                floatingLabelBehavior: widget.fields[i].hintText != null
+                    ? FloatingLabelBehavior.always
+                    : null,
+                helperText: widget.fields[i].helperText,
+                helperMaxLines: 2,
+                helperStyle: TextStyle(color: p.textTertiary),
                 filled: true,
                 fillColor: p.surfaceAlt,
                 border: OutlineInputBorder(

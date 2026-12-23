@@ -29,6 +29,9 @@ void main() {
     Get.testMode = true;
     Get.reset();
     mockRos = MockRos();
+    // 연결 판정(refreshConnection)이 status·statusStream 을 읽는다 — 정상 연결로 둔다.
+    when(() => mockRos.status).thenReturn(Status.connected);
+    when(() => mockRos.statusStream).thenAnswer((_) => const Stream<Status>.empty());
     // 지역 변수로 캡처한다 — 바깥 `handlers` 를 캡처하면 다음 테스트가 재대입한
     // 맵에 **이전 테스트의 collector**(500ms watchdog 이 살아 있다)가 재바인딩하며
     // 덮어쓴다. 자세한 근거는 lifecycle_collector_extra_test.dart 의 setUp 주석 참조.

@@ -10,6 +10,12 @@ autoware-sim.sh 로 시뮬레이션할 때 "The planned route is empty." 를 피
     docker exec autoware-perception bash -lc \
       'source /opt/autoware/setup.bash; python3 /tmp/autoware-lane-chain.py'
 
+MGRS 맵(K-City 등 map_projector_info.yaml 이 projector_type: MGRS)은 PROJECTOR=MGRS 와
+MAP_PATH 를 준다 — 기본(UTM, sample-map-planning 원점)으로 읽으면 좌표가 Autoware map
+프레임과 달라 "The planned route is empty." 가 된다(151 실측 2026-10-28):
+    docker exec -e PROJECTOR=MGRS -e MAP_PATH=/autoware_map/KCity_map_251231/lanelet2_map.osm \
+      autoware-perception bash -lc 'source /opt/autoware/setup.bash; python3 /tmp/autoware-lane-chain.py'
+
 출력의 CAND1 EGO/GOAL 을 그대로 autoware-sim.sh 에 넘긴다:
     EGO="3655.152 73490.295 0.981391 0.192022" \
     GOAL="3656.523 73465.238 -0.661011 0.750376" bash autoware-sim.sh
@@ -19,6 +25,7 @@ autoware-sim.sh 로 시뮬레이션할 때 "The planned route is empty." 를 피
 경로를 즉시 얻는다 — 검증 결과 794m / 22 차선.
 """
 import math
+import os
 
 import lanelet2
 from lanelet2.io import Origin, loadRobust
@@ -26,7 +33,7 @@ from lanelet2.projection import UtmProjector
 from lanelet2.routing import RoutingGraph
 from lanelet2.traffic_rules import Locations, Participants, create
 
-MAP_PATH = "/autoware_map/lanelet2_map.osm"
+MAP_PATH = os.environ.get("MAP_PATH", "/autoware_map/lanelet2_map.osm")
 # planning simulator 가 쓰는 지도 원점 (sample-map-planning). 다른 지도면 바꿀 것.
 ORIGIN_LAT, ORIGIN_LON = 35.23808753540768, 139.9009591876285
 TOP_N = 5
@@ -34,7 +41,12 @@ TOP_N = 5
 
 def load_graph():
     """지도를 로드하고 Autoware 와 같은 차량 규칙의 라우팅 그래프를 만든다."""
-    projector = UtmProjector(Origin(ORIGIN_LAT, ORIGIN_LON))
+    if os.environ.get("PROJECTOR") == "MGRS":
+        # MGRS 맵은 Autoware 와 같은 MGRS 투영으로 읽어야 좌표가 map 프레임과 맞는다.
+        from autoware_lanelet2_extension_python.projection import MGRSProjector
+        projector = MGRSProjector(Origin(0.0, 0.0))
+    else:
+        projector = UtmProjector(Origin(ORIGIN_LAT, ORIGIN_LON))
     lmap, _ = loadRobust(MAP_PATH, projector)
     rules = create(Locations.Germany, Participants.Vehicle)
     return lmap, RoutingGraph(lmap, rules)

@@ -4,10 +4,15 @@ import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:vehicle_data_app/grpc/grpc_client.dart';
 import 'package:vehicle_data_app/src/generated/VISSv3.0.pb.dart';
+import 'package:hmi_log/hmi_log.dart';
 
 class ReceiverPage extends StatefulWidget {
   const ReceiverPage({super.key, required this.cloud});
   final GrpcClient cloud;
+
+  /// 수신 로그에 남겨 둘 최대 건수. Trajectory.Points 처럼 큰 JSON 이 초당
+  /// 수십 건 들어올 수 있어서 끝없이 쌓으면 화면이 무거워진다.
+  static const int maxLogEntries = 500;
 
   @override
   State<ReceiverPage> createState() => _ReceiverPageState();
@@ -89,12 +94,26 @@ class _ReceiverPageState extends State<ReceiverPage>
   bool _isConnecting = false;
   bool _isConnected = false;
 
-  StreamSubscription? _eventSub; // 필요시 직접 listen할 때 쓰려고 남겨둔 것
+  /// 받은 값을 받은 순서대로 쌓는다(오래된 것이 위, 새 것이 아래).
+  final List<_LogEntry> _log = [];
+
+  /// 사용자가 위로 올려 보는 중에는 앞쪽을 잘라내지 않는다(보던 자리가 밀린다).
+  /// 대신 이 한도를 넘으면 그때는 자른다.
+  static const int _maxLogWhileBrowsing = 2000;
+
+  final ScrollController _scroll = ScrollController();
+
+  /// 맨 아래를 보고 있으면 새 값이 올 때 따라 내려간다.
+  bool _followTail = true;
+
+  StreamSubscription<DataPackages>? _eventSub;
 
   @override
   void initState() {
     super.initState();
     _selectedPath = _paths.first;
+    _scroll.addListener(_onScroll);
+    _eventSub = widget.cloud.events.listen(_onData, onError: _onError);
   }
 
   @override
@@ -102,7 +121,79 @@ class _ReceiverPageState extends State<ReceiverPage>
     _ipController.dispose();
     _portController.dispose();
     _eventSub?.cancel();
+    _scroll.dispose();
     super.dispose();
+  }
+
+  void _onScroll() {
+    if (!_scroll.hasClients) return;
+    final pos = _scroll.position;
+    final atBottom = pos.pixels >= pos.maxScrollExtent - 40;
+    if (atBottom != _followTail) {
+      setState(() => _followTail = atBottom);
+    }
+  }
+
+  void _onData(DataPackages dp) {
+    final received = DateTime.now();
+    final added = <_LogEntry>[];
+    for (final pkg in dp.data) {
+      for (final p in pkg.dp) {
+        added.add(_LogEntry.value(
+          path: pkg.path,
+          ts: p.ts,
+          value: _formatValue(p.value),
+          receivedAt: received,
+        ));
+      }
+    }
+    if (added.isEmpty) return;
+    _append(added);
+  }
+
+  void _onError(Object err) {
+    String text = '$err';
+    if (err is ErrorResponseMessage) {
+      text = '코드: ${err.number}\n이유: ${err.reason}\n상세: ${err.description}';
+    }
+    // 화면 목록은 넘치면 밀려나므로 로그에도 남긴다.
+    final logText = err is ErrorResponseMessage
+        ? 'code=${err.number} reason=${err.reason} detail=${err.description}'
+        : '$err';
+    HmiLog.w('vehicle', 'receive error: $logText');
+    _append([
+      _LogEntry.error(
+        path: _selectedPath ?? '',
+        message: text,
+        receivedAt: DateTime.now(),
+      ),
+    ]);
+  }
+
+  void _append(List<_LogEntry> entries) {
+    if (!mounted) return;
+    setState(() {
+      _log.addAll(entries);
+      final limit = _followTail ? ReceiverPage.maxLogEntries : _maxLogWhileBrowsing;
+      if (_log.length > limit) {
+        _log.removeRange(0, _log.length - limit);
+      }
+    });
+    if (_followTail) _scrollToBottom();
+  }
+
+  void _scrollToBottom() {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!_scroll.hasClients) return;
+      _scroll.jumpTo(_scroll.position.maxScrollExtent);
+    });
+  }
+
+  void _clearLog() {
+    setState(() {
+      _log.clear();
+      _followTail = true;
+    });
   }
 
   Future<void> _onConnectPressed() async {
@@ -139,7 +230,7 @@ class _ReceiverPageState extends State<ReceiverPage>
         _isConnected = true;
       });
     } catch (e) {
-      debugPrint('[ReceiverPage] connect error: $e');
+      HmiLog.w('vehicle', 'ReceiverPage connect error: $e');
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(content: Text('연결 실패: $e')),
@@ -160,6 +251,8 @@ class _ReceiverPageState extends State<ReceiverPage>
   Future<void> _onPathChanged(String? newPath) async {
     if (newPath == null) return;
     setState(() {
+      // 로그는 비우지 않는다 — 이전 경로 값 아래로 새 경로 값이 이어서 쌓이고,
+      // 경로가 바뀌는 곳마다 구분 줄이 들어간다.
       _selectedPath = newPath;
     });
 
@@ -168,7 +261,7 @@ class _ReceiverPageState extends State<ReceiverPage>
       try {
         await widget.cloud.changePath(newPath);
       } catch (e) {
-        debugPrint('[ReceiverPage] changePath error: $e');
+        HmiLog.w('vehicle', 'ReceiverPage changePath error: $e');
         if (mounted) {
           ScaffoldMessenger.of(context).showSnackBar(
             SnackBar(content: Text('경로 변경 실패: $e')),
@@ -247,7 +340,7 @@ class _ReceiverPageState extends State<ReceiverPage>
                           )
                         : const Icon(Icons.link, color: Colors.white),
                     label: Text(
-                      _isConnected ? 'GET AGAIN' : 'GET',
+                      _isConnected ? 'RESUBSCRIBE' : 'SUBSCRIBE',
                       style: const TextStyle(color: Colors.white),
                     ),
                     style: ElevatedButton.styleFrom(
@@ -288,25 +381,42 @@ class _ReceiverPageState extends State<ReceiverPage>
                   ),
                 ),
                 const Spacer(),
-                Row(
-                  children: [
-                    Container(
-                      width: 8,
-                      height: 8,
-                      decoration: BoxDecoration(
-                        color: _isConnected ? Colors.green : Colors.red,
-                        shape: BoxShape.circle,
-                      ),
-                    ),
-                    const SizedBox(width: 6),
-                    Text(
-                      _isConnected ? '연결됨' : '연결 안 됨',
-                      style: TextStyle(
-                        color: _isConnected ? Colors.green : Colors.red,
-                        fontSize: 12,
-                      ),
-                    ),
-                  ],
+                // 연결 버튼을 눌렀는지가 아니라 구독 스트림이 지금 살아 있는지를 보여 준다.
+                ValueListenableBuilder<bool>(
+                  valueListenable: widget.cloud.subscribed,
+                  builder: (context, live, _) {
+                    final String label;
+                    final Color color;
+                    if (live) {
+                      label = '연결됨';
+                      color = Colors.green;
+                    } else if (_isConnected) {
+                      // 연결했었는데 스트림이 끊겼다(서버 재시작·네트워크 단절).
+                      label = '끊김 — RESUBSCRIBE 를 누르세요';
+                      color = Colors.red;
+                    } else {
+                      label = '연결 안 됨';
+                      color = Colors.red;
+                    }
+                    return Row(
+                      key: const Key('vda_connection_status'),
+                      children: [
+                        Container(
+                          width: 8,
+                          height: 8,
+                          decoration: BoxDecoration(
+                            color: color,
+                            shape: BoxShape.circle,
+                          ),
+                        ),
+                        const SizedBox(width: 6),
+                        Text(
+                          label,
+                          style: TextStyle(color: color, fontSize: 12),
+                        ),
+                      ],
+                    );
+                  },
                 ),
               ],
             ),
@@ -316,128 +426,163 @@ class _ReceiverPageState extends State<ReceiverPage>
     );
   }
 
-  Widget _buildDataList() {
-    return StreamBuilder<DataPackages>(
-      stream: widget.cloud.events,
-      builder: (context, snapshot) {
-        if (snapshot.hasError) {
-          final err = snapshot.error;
-          String errorText = '에러 발생:\n$err';
-          if (err is ErrorResponseMessage) {
-            errorText = '에러 발생 (코드: ${err.number})\n'
-                '이유: ${err.reason}\n'
-                '상세: ${err.description}';
-          }
-          return Center(
-            child: Padding(
-              padding: const EdgeInsets.all(16.0),
-              child: Column(
-                mainAxisAlignment: MainAxisAlignment.center,
-                children: [
-                  const Icon(Icons.error_outline, color: Colors.red, size: 48),
-                  const SizedBox(height: 12),
-                  Text(
-                    errorText,
-                    textAlign: TextAlign.center,
-                    style: const TextStyle(color: Colors.red, fontSize: 16),
-                  ),
-                ],
-              ),
-            ),
-          );
-        }
-        if (!snapshot.hasData) {
-          return const Center(
+  Widget _buildLogHeader() {
+    return Padding(
+      padding: const EdgeInsets.only(left: 16, right: 16, bottom: 4),
+      child: Row(
+        children: [
+          Flexible(
             child: Text(
-              '수신 대기 중...',
-              style: TextStyle(color: Colors.grey),
-            ),
-          );
-        }
-        final dp = snapshot.data!;
-        final rows = <Widget>[];
-        for (final pkg in dp.data) {
-          for (final p in pkg.dp) {
-            final formatted = _formatValue(p.value);
-            rows.add(
-              Card(
-                margin: const EdgeInsets.symmetric(vertical: 6, horizontal: 4),
-                elevation: 2,
-                shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(8),
-                ),
-                child: Padding(
-                  padding: const EdgeInsets.all(12.0),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Row(
-                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                        children: [
-                          Expanded(
-                            child: Text(
-                              pkg.path,
-                              style: const TextStyle(
-                                fontWeight: FontWeight.bold,
-                                fontSize: 14,
-                                color: Colors.blueAccent,
-                              ),
-                              overflow: TextOverflow.ellipsis,
-                            ),
-                          ),
-                          Text(
-                            p.ts,
-                            style: const TextStyle(
-                              color: Colors.grey,
-                              fontSize: 12,
-                            ),
-                          ),
-                        ],
-                      ),
-                      const SizedBox(height: 8),
-                      const Divider(height: 1),
-                      const SizedBox(height: 8),
-                      Container(
-                        width: double.infinity,
-                        padding: const EdgeInsets.all(8),
-                        decoration: BoxDecoration(
-                          color: const Color(0xFFF5F5F5),
-                          borderRadius: BorderRadius.circular(6),
-                        ),
-                        child: SelectableText(
-                          formatted,
-                          style: const TextStyle(
-                            fontFamily: 'monospace',
-                            fontSize: 12,
-                            color: Colors.black87,
-                          ),
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
+              '구독 중: ${_selectedPath ?? ''}',
+              style: const TextStyle(
+                fontWeight: FontWeight.bold,
+                fontSize: 16,
+                color: Colors.blueAccent,
               ),
-            );
-          }
-        }
-        if (rows.isEmpty) {
-          return const Center(child: Text('데이터 없음'));
-        }
-        return Padding(
-          padding: const EdgeInsets.only(left: 12, right: 12, bottom: 20),
-          child: ListView.separated(
-            itemBuilder: (_, i) {
-              if (i < rows.length) {
-                return rows[i];
-              }
-              return const SizedBox(height: 75);
-            },
-            separatorBuilder: (_, __) => const Divider(height: 1),
-            itemCount: rows.length + 1,
+              overflow: TextOverflow.ellipsis,
+            ),
           ),
-        );
-      },
+          const SizedBox(width: 12),
+          Text(
+            '수신 로그 ${_log.length}건',
+            style: const TextStyle(fontWeight: FontWeight.bold),
+          ),
+          const SizedBox(width: 8),
+          const Text(
+            '(최근 ${ReceiverPage.maxLogEntries}건까지 보관)',
+            style: TextStyle(color: Colors.grey, fontSize: 12),
+          ),
+          const Spacer(),
+          TextButton.icon(
+            onPressed: _log.isEmpty ? null : _clearLog,
+            icon: const Icon(Icons.delete_sweep_outlined, size: 18),
+            label: const Text('로그 지우기'),
+          ),
+        ],
+      ),
     );
+  }
+
+  static const _logFontSize = 16.0;
+
+  /// 경로가 바뀌는 지점에 넣는 구분 줄: `── Vehicle.Speed ──────`
+  Widget _buildPathDivider(String path) {
+    return Padding(
+      padding: const EdgeInsets.only(top: 10, bottom: 4),
+      child: Row(
+        children: [
+          const SizedBox(width: 16, child: Divider(color: Colors.blueAccent)),
+          const SizedBox(width: 8),
+          Text(
+            path,
+            style: const TextStyle(
+              fontFamily: 'monospace',
+              fontSize: _logFontSize,
+              fontWeight: FontWeight.bold,
+              color: Colors.blueAccent,
+            ),
+          ),
+          const SizedBox(width: 8),
+          const Expanded(child: Divider(color: Colors.blueAccent)),
+        ],
+      ),
+    );
+  }
+
+  /// 로그 한 줄: `받은 시각  값`. 여러 줄 JSON 은 시각 오른쪽에 그대로 이어진다.
+  /// 바로 앞 줄과 경로가 다르면(첫 줄 포함) 위에 구분 줄을 붙인다.
+  Widget _buildLogItem(int i) {
+    final e = _log[i];
+    final line = _buildLogLine(e);
+    if (i > 0 && _log[i - 1].path == e.path) return line;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [_buildPathDivider(e.path), line],
+    );
+  }
+
+  Widget _buildLogLine(_LogEntry e) {
+    final color = e.isError ? Colors.red : Colors.black87;
+    final text = e.isError ? '에러 발생 — ${e.message}' : e.message;
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 3),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            _formatReceived(e.receivedAt),
+            style: const TextStyle(
+              fontFamily: 'monospace',
+              fontSize: _logFontSize,
+              color: Colors.black38,
+            ),
+          ),
+          const SizedBox(width: 16),
+          Expanded(
+            child: SelectableText(
+              text,
+              style: TextStyle(
+                fontFamily: 'monospace',
+                fontSize: _logFontSize,
+                color: color,
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildDataList() {
+    final Widget body;
+    if (_log.isEmpty) {
+      body = Center(
+        child: Text(
+          _isConnected ? '수신 대기 중... (값이 바뀌면 여기에 쌓입니다)' : '수신 대기 중...',
+          style: const TextStyle(color: Colors.grey),
+        ),
+      );
+    } else {
+      body = ListView.builder(
+        controller: _scroll,
+        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+        itemCount: _log.length,
+        itemBuilder: (_, i) => _buildLogItem(i),
+      );
+    }
+    return Container(
+      margin: const EdgeInsets.only(left: 12, right: 12, bottom: 95),
+      decoration: BoxDecoration(
+        color: Colors.white,
+        border: Border.all(color: const Color.fromARGB(255, 228, 228, 228)),
+        borderRadius: BorderRadius.circular(12),
+      ),
+      clipBehavior: Clip.antiAlias,
+      child: Stack(
+        children: [
+          Positioned.fill(child: body),
+          if (!_followTail && _log.isNotEmpty)
+            Positioned(
+              right: 16,
+              bottom: 16,
+              child: FloatingActionButton.small(
+                tooltip: '최신 값으로',
+                onPressed: () {
+                  setState(() => _followTail = true);
+                  _scrollToBottom();
+                },
+                child: const Icon(Icons.arrow_downward),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+
+  String _formatReceived(DateTime t) {
+    String two(int v) => v.toString().padLeft(2, '0');
+    final ms = t.millisecond.toString().padLeft(3, '0');
+    return '${two(t.hour)}:${two(t.minute)}:${two(t.second)}.$ms';
   }
 
   String _formatValue(String rawValue) {
@@ -460,8 +605,39 @@ class _ReceiverPageState extends State<ReceiverPage>
     return Column(
       children: [
         _buildControlPanel(),
+        _buildLogHeader(),
         Expanded(child: _buildDataList()),
       ],
     );
   }
+}
+
+/// 수신 로그 한 줄. 값이거나 에러다.
+class _LogEntry {
+  _LogEntry.value({
+    required this.path,
+    required this.ts,
+    required String value,
+    required this.receivedAt,
+  })  : message = value,
+        isError = false;
+
+  _LogEntry.error({
+    required this.path,
+    required this.message,
+    required this.receivedAt,
+  })  : ts = '',
+        isError = true;
+
+  final String path;
+
+  /// 서버가 찍은 값의 시각
+  final String ts;
+
+  /// 표시할 값(JSON 이면 들여쓰기 한 것) 또는 에러 내용
+  final String message;
+
+  /// 이 앱이 받은 시각
+  final DateTime receivedAt;
+  final bool isError;
 }

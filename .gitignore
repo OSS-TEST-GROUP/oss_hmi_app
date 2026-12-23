@@ -11,3 +11,12 @@ apps/output/
 /.metrics/
 /metrics-trend/
 apps/*/analyze.txt
+
+# VISS 브릿지 — 생성 스텁·캐시 (proto 는 obigo-oasis 소유라 벤더링하지 않는다)
+apps/tools/viss-bridge/_viss/
+apps/tools/viss-bridge/VISSv3_0.proto
+apps/tools/viss-bridge/__pycache__/
+apps/tools/viss-bridge/.venv/
+
+# SWD.6 수동 검증 도구 캐시
+tests/swd6/__pycache__/

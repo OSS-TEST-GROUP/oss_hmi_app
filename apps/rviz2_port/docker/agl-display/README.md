@@ -120,9 +120,21 @@ Autoware 가 맵 중심에 고정해 발행하는 static 프레임**이다(실�
 멀어지면 **차량이 화면 밖으로 나가** "ego 가 안 보인다"가 된다. 모델(URDF 30,768B +
 `lexus.dae`/velodyne 메시)은 정상 로드된 상태였고 **카메라만의 문제**였다.
 
-→ `entrypoint.sh` 가 기동 시 config 사본을 만들어 **Current View 의 Target Frame 만
-`base_link` 로 치환**한다(저장된 뷰 `ThirdPersonFollower`/`TopDownOrtho@viewer` 는 그대로
-남아 rviz Views 패널에서 선택 가능). 맵 중심 고정을 원하면 `-e RVIZ_FOLLOW_EGO=0`.
+→ `entrypoint.sh` 가 기동 시 config 사본을 만들어 Current View 를 바꾼다. `ego` 이면 저장된 뷰
+`TopDownOrtho@viewer` 자리에 **`Ego Follow`**(base_link, `RVIZ_VIEW_SCALE`)와 **`Goal Pick`**
+(base_link, `RVIZ_GOAL_VIEW_SCALE` 기본 2 px/m — 앞쪽 약 250 m)를 둔다(`ThirdPersonFollower` 는 그대로).
+보드는 터치뿐이라 휠·오른쪽 드래그 줌을 못 쓴다 — 먼 목적지는 Views 패널에서 `Goal Pick` 을 더블탭해
+2D Goal Pose 로 찍고 `Ego Follow` 를 더블탭해 원래 뷰로 돌아온다. 더블탭한 항목이 펼쳐져 아래를 밀어
+내므로 되돌릴 `Ego Follow` 를 위에 둔다.
+
+> ⚠️ 이 Autoware 파티션 이미지는 **주행을 한 번 마친 뒤 두 번째 경로**를 받으면 behavior planning
+> 컨테이너가 `rmw_fastrtps __rmw_wait` 에서 SIGSEGV 로 죽는다(151 실측 3/3, 경로를 먼저 비워도 같다).
+> 목적지를 이어 찍지 말고 한 번에 찍는다 — 파티션 이미지 쪽 수정 대상.
+
+| `RVIZ_VIEW` | 초기 뷰 |
+|---|---|
+| `ego` (기본) | Target Frame `base_link` — 카메라가 에고를 따라간다(위치만, 회전 없음). Scale `RVIZ_VIEW_SCALE`(기본 10 px/m — autoware.rviz 원래 값, 에고 둘레 약 ±42×±50 m). 넓게 보려면 값을 낮춘다(2·4 는 지도가 작다는 피드백으로 되돌림). 화면 안의 목적지는 2D Goal Pose 로 찍을 수 있다 |
+| `map` | `viewer`(맵 중심) 고정 + 지도 전체(`RVIZ_VIEW_SCALE` 기본 1, `RVIZ_MAP_X/Y` 로 중심 조정). `RVIZ_FOLLOW_EGO=0` 도 같다 |
 
 함께 고친 것 — rviz 플러그인이 읽는 **차량 치수 파라미터**. Autoware 는 rviz 를
 vehicle_info 파라미터와 함께 launch 하지만 우리는 `ros2 run` 이라 비어 있어

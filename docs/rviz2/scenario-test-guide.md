@@ -306,8 +306,8 @@ PC 는 모니터 1번(`+0+1080`)에 창을 풀스크린으로 올린 뒤 **로�
 | Autoware 토픽이 안 보임 | 도메인 불일치 또는 멀티 NIC | 도메인 42 통일, entrypoint 의 DDS NIC 화이트리스트 사용 |
 | 파티션이 조용히 정지 | ext-agl/core 재생성 시 그룹 리컨사일(`MANUAL` recovery) | 위 "3 파티션 복구" 수행. 시나리오 중에는 ext-agl 을 만지지 않는다 |
 | 자동화 프로세스를 스스로 죽임 | `pkill -f "…scenario…"` 가 자기 명령줄과 매칭 | 대괄호 패턴(`pc_scen[a]rio`) 사용 |
-| 보드 탭 좌표가 전부 빗나감 | 화면이 세로(`transform=rotate-90`) — 입력도 함께 회전된다 | [화면 방향 가이드](board-display-orientation-guide.md) 로 가로 전환(또는 캡처 기준 좌표 재측정) |
-| 런처가 AGL 홈스크린과 겹쳐 보임 / 런처가 안 보임 | agl-shell 이 창 기하를 소유 — 풀화면 롤을 못 받았거나, 매핑 전 `SetAppFullscreen` 으로 서페이스가 죽음 | [풀화면 메인화면 가이드](board-launcher-fullscreen-guide.md) — 컨테이너 재생성으로 복구 |
+| 보드 탭 좌표가 전부 빗나감 | 화면이 세로(`transform=rotate-90`) — 입력도 함께 회전된다 | [화면 방향 가이드](../board/display-orientation-guide.md) 로 가로 전환(또는 캡처 기준 좌표 재측정) |
+| 런처가 AGL 홈스크린과 겹쳐 보임 / 런처가 안 보임 | agl-shell 이 창 기하를 소유 — 풀화면 롤을 못 받았거나, 매핑 전 `SetAppFullscreen` 으로 서페이스가 죽음 | [풀화면 메인화면 가이드](../board/launcher-fullscreen-guide.md) — 컨테이너 재생성으로 복구 |
 | rviz2 를 켰는데 화면이 런처 그대로 | 풀화면 롤이 일반 창보다 위 레이어 → `ActivateApp wlroots` 만으로는 가려짐 | rviz2 이미지 갱신(entrypoint 가 `SetAppFullscreen wlroots` 수행) |
 
 ---

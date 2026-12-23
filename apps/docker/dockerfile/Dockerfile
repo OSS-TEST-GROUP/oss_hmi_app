@@ -72,8 +72,8 @@ COPY ${APP_NAME}/config/${CONFIG_FILE} /app/config/${CONFIG_FILE}
 # Plugin manifests: hmi_launcher scans HMI_APPS_ROOT for <app>/manifest.json
 # to populate its app grid (adsw / lfc / ota). Without these the launcher
 # finds no plugins and shows an empty grid. Mirrors Dockerfile.arm64
-# (lines 41,84-88). OTA Monitor ships default-disabled via the launcher's
-# AppVisibilityStore.kDefaultDisabled, so no manifest change is needed for that.
+# (lines 41,84-88). Default visibility is decided by the launcher's
+# AppVisibilityStore.kDefaultDisabled (empty since v0.3.0), not by manifests.
 ENV HMI_APPS_ROOT=/apps
 RUN mkdir -p /apps/ota_monitor /apps/adsw_monitor /apps/diag_monitor \
              /apps/lfc_monitor /apps/rviz2_panel /apps/vehicle_data_app

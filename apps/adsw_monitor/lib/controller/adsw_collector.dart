@@ -3,7 +3,7 @@ import 'dart:async';
 import 'package:roslibdart/roslibdart.dart';
 import 'package:get/get.dart';
 
-import 'package:flutter/material.dart';
+import 'package:hmi_log/hmi_log.dart';
 
 typedef SubscribeHandler = Future<void> Function(Map<String, dynamic> msg);
 
@@ -26,7 +26,7 @@ class AdswCollector extends GetxController {
   List<SubscribeHandler> _handlers = const [];
 
   AdswCollector({required this.topicFactory}) {
-    debugPrint('[Adsw collector] created.');
+    HmiLog.i('adsw', 'Adsw collector created');
     handlerList = [
       handleVehicleStatus,
       handleCurrentVelocity,
@@ -60,7 +60,7 @@ class AdswCollector extends GetxController {
       final connected = r.status == Status.connected;
 
       if (connected && (rosChanged || _subs.isEmpty)) {
-        debugPrint('[Adsw] watchdog trigger. connected=$connected rosChanged=$rosChanged subsEmpty=${_subs.isEmpty} savedTopics=${_topics.length}');
+        HmiLog.d('adsw', 'Adsw watchdog trigger. connected=$connected rosChanged=$rosChanged subsEmpty=${_subs.isEmpty} savedTopics=${_topics.length}');
         await _rebindAndResubscribe(r);
       }
     });
@@ -75,7 +75,7 @@ class AdswCollector extends GetxController {
   }
 
   void subscribeTopic(List<String> topics, List<String> types, List<SubscribeHandler> handlers) {
-    debugPrint('[Adsw] subscribeTopic called. topics=${topics.length} types=${types.length} handlers=${handlers.length} rosStatus=${ros.status}');
+    HmiLog.d('adsw', 'Adsw subscribeTopic called. topics=${topics.length} types=${types.length} handlers=${handlers.length} rosStatus=${ros.status}');
     _topics = List<String>.from(topics);
     _types = List<String>.from(types);
     _handlers = List<SubscribeHandler>.from(handlers);
@@ -95,7 +95,7 @@ class AdswCollector extends GetxController {
         return;
       }
 
-      debugPrint('[Adsw] resubscribe start. rosChanged=${_boundRos == null || !identical(_boundRos, r)}');
+      HmiLog.i('adsw', 'Adsw resubscribe start. rosChanged=${_boundRos == null || !identical(_boundRos, r)}');
       _boundRos = r;
 
       _unsubscribeAll();
@@ -107,7 +107,7 @@ class AdswCollector extends GetxController {
         _subs.add(t);
       }
 
-      debugPrint('[Adsw] resubscribe done. count=${_subs.length}');
+      HmiLog.i('adsw', 'Adsw resubscribe done. count=${_subs.length}');
     } finally {
       _resubscribing = false;
     }

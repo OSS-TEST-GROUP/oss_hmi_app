@@ -7,8 +7,8 @@ import 'package:flutter/foundation.dart';
 /// Persists the set of app IDs that have been explicitly disabled by the user.
 ///
 /// Default policy: every discovered app is **enabled** unless it is listed in
-/// [kDefaultDisabled] (apps that ship hidden until the user opts in — OTA
-/// Monitor and the standalone Launcher Bot) or the user has explicitly disabled
+/// [kDefaultDisabled] (apps that ship hidden until the user opts in — currently
+/// none) or the user has explicitly disabled
 /// it. Only the "disabled"
 /// set is stored on disk; once a state file exists it fully replaces the
 /// defaults, so a user enabling a default-disabled app sticks across restarts,
@@ -33,10 +33,11 @@ class AppVisibilityStore extends ChangeNotifier {
   /// in-memory test stores keep the historical all-enabled default.
   /// RViz2 Panel 은 2026-08-24 부터 기본 노출이다 — 보드에서 상시 쓰는 화면이고,
   /// 숨겨 두면 Manage Apps 를 거쳐야 해서 첫 진입이 번거로웠다.
-  /// oss_launcher_bot(standalone Launcher Bot) 은 2026-09-01 부터 기본 숨김 —
-  /// v_agentos 데몬/온디바이스 LLM 이 없는 배포에선 노출하지 않는다(배포 이미지엔
-  /// 애초에 프로비전되지 않지만, dev 스캔이나 수동 설치 시에도 숨겨지도록 방어).
-  static const Set<String> kDefaultDisabled = {'ota_monitor', 'oss_launcher_bot'};
+  /// standalone Launcher Bot(oss_launcher_bot) 앱은 2026-12-12 저장소에서 삭제돼 목록에서 뺐다.
+  /// OTA Monitor 는 2026-12-21 부터 기본 노출이다 — v0.3.0 의 Kubernetes OTA 를 보드에서
+  /// 바로 확인할 수 있어야 한다. 지금은 기본 숨김 앱이 없지만, 손상 파일 폴백 등 기본값
+  /// 경로는 그대로 두어 다음에 숨길 앱이 생기면 여기에 넣는다.
+  static const Set<String> kDefaultDisabled = <String>{};
 
   final FutureOr<String?> Function()? _readRaw;
   final Future<void> Function(String)? _writeRaw;
@@ -94,7 +95,7 @@ class AppVisibilityStore extends ChangeNotifier {
       }
     } catch (_) {
       // Corrupt file → reset to the constructor-time defaults (NOT `{}`,
-      // which would re-enable default-disabled apps like OTA Monitor).
+      // which would re-enable any default-disabled apps).
       _disabled = Set<String>.from(_initialDisabled);
     }
     notifyListeners();
@@ -117,7 +118,7 @@ class AppVisibilityStore extends ChangeNotifier {
   /// Creates a file-backed [AppVisibilityStore] writing to [storageDir].
   ///
   /// The file is created on first write.  Missing file → [kDefaultDisabled]
-  /// apps hidden, everything else enabled.  An existing file fully replaces
+  /// apps hidden (currently none), everything else enabled.  An existing file fully replaces
   /// the defaults (user choices win).
   factory AppVisibilityStore.file(String storageDir) {
     final path = '$storageDir/app_visibility.json';

@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 
+import 'package:ota_monitor/controller/ota_server_config_controller.dart';
 import 'package:ota_monitor/controller/settings_controller.dart';
 import 'package:ota_monitor/theme/app_palette.dart';
 
@@ -11,10 +12,16 @@ class SettingsPage extends StatefulWidget {
     super.key,
     required this.controller,
     required this.currentUrlProvider,
+    this.serverConfigController,
     this.embedded = false,
   });
 
   final SettingsController controller;
+
+  /// Injects the OTA(ArgoCD) endpoint + API token into the Manager. Null when
+  /// rosbridge isn't wired yet — the card then renders disabled instead of
+  /// disappearing, so the operator can see the feature exists.
+  final OtaServerConfigController? serverConfigController;
 
   /// Returns the current effective URL. Called on every build so the page
   /// reflects the live RosKeeper state after applyUrl/resetToDefault.
@@ -32,19 +39,37 @@ class SettingsPage extends StatefulWidget {
 
 class _SettingsPageState extends State<SettingsPage> {
   late final TextEditingController _urlField;
+  late final TextEditingController _otaUrlField;
+  late final TextEditingController _otaTokenField;
   bool _busy = false;
+  bool _otaBusy = false;
+  bool _tokenVisible = false;
 
   @override
   void initState() {
     super.initState();
     _urlField = TextEditingController(text: widget.currentUrlProvider());
     _urlField.addListener(() => setState(() {}));
+    // Left blank on purpose: the Manager never discloses the current token,
+    // and an empty field means "leave unchanged" on the wire.
+    _otaUrlField = TextEditingController();
+    _otaTokenField = TextEditingController();
+    _otaUrlField.addListener(() => setState(() {}));
+    _otaTokenField.addListener(() => setState(() {}));
+    widget.serverConfigController?.addListener(_onServerConfigChanged);
   }
 
   @override
   void dispose() {
+    widget.serverConfigController?.removeListener(_onServerConfigChanged);
     _urlField.dispose();
+    _otaUrlField.dispose();
+    _otaTokenField.dispose();
     super.dispose();
+  }
+
+  void _onServerConfigChanged() {
+    if (mounted) setState(() {});
   }
 
   bool get _isValid {
@@ -128,6 +153,8 @@ class _SettingsPageState extends State<SettingsPage> {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           widget.embedded ? _buildUrlNoticeCard(p) : _buildUrlCard(p),
+          const SizedBox(height: 16),
+          _buildOtaServerCard(p),
           const SizedBox(height: 16),
           _buildThemeCard(p),
         ],
@@ -301,6 +328,189 @@ class _SettingsPageState extends State<SettingsPage> {
           Text(
             '💾 변경값은 config.json 에 저장되어 다음 실행 시 유지됨',
             key: const Key('text_settings_persistence_note'),
+            style: TextStyle(fontSize: 12, color: p.textTertiary),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Future<void> _onApplyOtaServer() async {
+    final ctrl = widget.serverConfigController;
+    if (ctrl == null) return;
+    setState(() => _otaBusy = true);
+    final ok = await ctrl.apply(
+      url: _otaUrlField.text.trim(),
+      token: _otaTokenField.text.trim(),
+    );
+    if (!mounted) return;
+    setState(() {
+      _otaBusy = false;
+      // Clear the secret from the form as soon as it has been handed over —
+      // it must not linger on screen or in the widget tree.
+      if (ok) _otaTokenField.clear();
+    });
+    final msg = ctrl.lastMessage ?? (ok ? 'applied' : 'failed');
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text('OTA server: $msg')),
+    );
+  }
+
+  /// OTA(ArgoCD) backend endpoint + API token, pushed to the Manager over
+  /// otaactor_service. Both fields are "leave unchanged" when blank, so the
+  /// usual operation — rotating an expired token — needs the token alone.
+  Widget _buildOtaServerCard(Palette p) {
+    final ctrl = widget.serverConfigController;
+    final wired = ctrl != null;
+    final hasInput = _otaUrlField.text.trim().isNotEmpty ||
+        _otaTokenField.text.trim().isNotEmpty;
+    final urlText = _otaUrlField.text.trim();
+    // Reject http:// here too: the Manager does not follow redirects, so a
+    // plain-http endpoint fails opaquely on every later call.
+    final urlOk = urlText.isEmpty || urlText.startsWith('https://');
+    final canApply = wired && !_otaBusy && hasInput && urlOk;
+
+    return Container(
+      key: const Key('card_settings_ota_server'),
+      padding: const EdgeInsets.all(20),
+      decoration: BoxDecoration(
+        color: p.surface,
+        borderRadius: BorderRadius.circular(4),
+        border: Border.all(color: p.divider, width: 1),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Icon(Icons.cloud_upload_outlined, color: p.accentBlue),
+              const SizedBox(width: 12),
+              Text(
+                'OTA server (ArgoCD)',
+                style: TextStyle(
+                  fontSize: 18,
+                  fontWeight: FontWeight.w500,
+                  color: p.textPrimary,
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 12),
+          Text(
+            wired
+                ? 'Manager 에 적용됩니다. 빈 칸은 "변경 없음" 입니다.'
+                : 'rosbridge 연결 후 사용할 수 있습니다.',
+            key: const Key('text_settings_ota_server_hint'),
+            style: TextStyle(fontSize: 14, color: p.textTertiary),
+          ),
+          const SizedBox(height: 12),
+          TextField(
+            key: const Key('field_settings_ota_url'),
+            controller: _otaUrlField,
+            enabled: wired && !_otaBusy,
+            decoration: InputDecoration(
+              labelText: 'Server URL',
+              labelStyle: TextStyle(color: p.textTertiary),
+              hintText: 'https://cd.obigo.com',
+              hintStyle: TextStyle(color: p.textPlaceholder),
+              filled: true,
+              fillColor: p.surfaceAlt,
+              border: OutlineInputBorder(
+                borderRadius: BorderRadius.circular(4),
+                borderSide: BorderSide.none,
+              ),
+              suffixIcon: urlOk
+                  ? null
+                  : Icon(
+                      Icons.error_outline,
+                      key: const Key('icon_settings_ota_url_invalid'),
+                      color: p.error,
+                    ),
+            ),
+            style: TextStyle(color: p.textPrimary, fontFamily: 'monospace'),
+          ),
+          const SizedBox(height: 12),
+          TextField(
+            key: const Key('field_settings_ota_token'),
+            controller: _otaTokenField,
+            enabled: wired && !_otaBusy,
+            obscureText: !_tokenVisible,
+            autocorrect: false,
+            enableSuggestions: false,
+            decoration: InputDecoration(
+              labelText: 'API token',
+              labelStyle: TextStyle(color: p.textTertiary),
+              hintText: '(변경할 때만 입력)',
+              hintStyle: TextStyle(color: p.textPlaceholder),
+              filled: true,
+              fillColor: p.surfaceAlt,
+              border: OutlineInputBorder(
+                borderRadius: BorderRadius.circular(4),
+                borderSide: BorderSide.none,
+              ),
+              suffixIcon: IconButton(
+                key: const Key('btn_settings_ota_token_visibility'),
+                icon: Icon(
+                  _tokenVisible ? Icons.visibility_off : Icons.visibility,
+                  size: 18,
+                  color: p.textTertiary,
+                ),
+                onPressed: () =>
+                    setState(() => _tokenVisible = !_tokenVisible),
+              ),
+            ),
+            style: TextStyle(color: p.textPrimary, fontFamily: 'monospace'),
+          ),
+          const SizedBox(height: 8),
+          Text(
+            'ⓘ URL 은 https:// 만 허용됩니다',
+            style: TextStyle(fontSize: 12, color: p.textTertiary),
+          ),
+          const SizedBox(height: 16),
+          Row(
+            children: [
+              ElevatedButton.icon(
+                key: const Key('btn_settings_ota_apply'),
+                onPressed: canApply ? _onApplyOtaServer : null,
+                icon: _otaBusy
+                    ? const SizedBox(
+                        width: 16,
+                        height: 16,
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      )
+                    : const Icon(Icons.check, size: 18),
+                label: Text(_otaBusy ? 'Applying…' : 'Apply'),
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: p.primary,
+                  foregroundColor: p.onPrimary,
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(4),
+                  ),
+                ),
+              ),
+              if (ctrl?.lastMessage != null) ...[
+                const SizedBox(width: 12),
+                Flexible(
+                  child: Text(
+                    ctrl!.lastMessage!,
+                    key: const Key('text_settings_ota_result'),
+                    style: TextStyle(
+                      fontSize: 12,
+                      color: (ctrl.lastSucceeded ?? false)
+                          ? p.textTertiary
+                          : p.error,
+                    ),
+                  ),
+                ),
+              ],
+            ],
+          ),
+          const SizedBox(height: 12),
+          Text(
+            '🔒 토큰은 배포 자격증명입니다. applications get/sync 로 범위를 좁힌 '
+            '전용 계정 토큰을 쓰세요 (admin 금지). 이 경로(rosbridge/DDS)는 '
+            '평문이라 같은 망에서 관측될 수 있습니다.',
+            key: const Key('text_settings_ota_security_note'),
             style: TextStyle(fontSize: 12, color: p.textTertiary),
           ),
         ],

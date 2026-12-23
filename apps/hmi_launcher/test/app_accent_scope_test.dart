@@ -5,6 +5,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:hmi_launcher/domain/app_manifest.dart';
 import 'package:hmi_launcher/presentation/theme/app_accent_scope.dart';
 import 'package:hmi_launcher/presentation/panels/app_placeholder_panel.dart';
+import 'package:hmi_launcher/presentation/theme/launcher_tokens.dart';
 
 void main() {
   testWidgets('of() 는 가장 가까운 scope 의 accent 반환', (tester) async {
@@ -72,5 +73,24 @@ void main() {
     expect(find.byKey(const Key('app_placeholder_x')), findsOneWidget);
     expect(find.text('X App is being prepared'), findsOneWidget);
     expect(find.text('🚀'), findsOneWidget);
+  });
+
+  testWidgets('AppPlaceholderPanel 은 AppAccentScope 가 없으면 기본 accent 로 뜬다',
+      (tester) async {
+    // Given: 셸처럼 AppAccentScope 를 감싸지 않은 트리
+    final app = AppManifest(
+      id: 'y', name: 'Y App', icon: '🧩', version: '1.0.0',
+      entry: 'y/main.dart', prompts: const [],
+    );
+
+    // When
+    await tester.pumpWidget(MaterialApp(
+      home: Scaffold(body: AppPlaceholderPanel(app: app)),
+    ));
+
+    // Then: 예외 없이 그려지고 제목은 LauncherTokens.accent 색
+    expect(tester.takeException(), isNull);
+    final title = tester.widget<Text>(find.byKey(const Key('app_placeholder_y')));
+    expect(title.style?.color, LauncherTokens.accent);
   });
 }

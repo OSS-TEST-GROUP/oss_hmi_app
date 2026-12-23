@@ -14,7 +14,6 @@ import 'package:hmi_launcher/domain/plugin_registry.dart';
 import 'package:hmi_launcher/domain/timezone_store.dart';
 import 'package:hmi_launcher/domain/domain_store.dart';
 import 'package:hmi_launcher/ros/launcher_ros_keeper.dart';
-import 'package:hmi_launcher/launcher_bot/services/launcher_bot_ai_service.dart';
 
 final _ddsField = find.byKey(const Key('settings_field_DDS domain (0–232)'));
 final _rosField = find.byKey(const Key('settings_field_ROS domain (0–232)'));
@@ -45,11 +44,8 @@ Future<DomainStore> _openDomainSettings(WidgetTester tester,
     visibilityStore: AppVisibilityStore.inMemory(),
     timezoneStore: TimezoneStore.inMemory(),
     domainStore: store,
-    aiService: FallbackLauncherBotAiService(),
     enableRos: false,
     panelBuilder: (app) => const SizedBox.shrink(),
-    botAvailabilityProbe: ({required String host, required int port}) async =>
-        false,
     onDomainRemotePublish: onDomainRemotePublish,
   ));
   await tester.pump();

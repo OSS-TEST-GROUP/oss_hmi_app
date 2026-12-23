@@ -36,13 +36,15 @@ void main() {
     await controller.setup();
   });
 
-  Future<void> pump(WidgetTester tester) async {
+  Future<void> pump(WidgetTester tester, {bool showRegistration = true}) async {
     tester.view.physicalSize = const Size(1200, 1600);
     tester.view.devicePixelRatio = 1.0;
     addTearDown(tester.view.resetPhysicalSize);
     addTearDown(tester.view.resetDevicePixelRatio);
     await tester.pumpWidget(MaterialApp(
-      home: Scaffold(body: ClientPage(controller: controller)),
+      home: Scaffold(
+          body: ClientPage(
+              controller: controller, showRegistration: showRegistration)),
     ));
     await tester.pump();
   }
@@ -81,5 +83,13 @@ void main() {
     controller.injectManagerReadyForTest();
     await tester.pump();
     expect(find.byKey(const Key('card_client_manager_status')), findsOneWidget);
+  });
+
+  testWidgets('기본값은 New Client Registration 카드를 숨긴다', (tester) async {
+    await pump(tester, showRegistration: false);
+    expect(find.byKey(const Key('card_client_register')), findsNothing);
+    expect(find.text('New Client Registration'), findsNothing);
+    expect(find.byKey(const Key('card_client_manager_status')), findsOneWidget);
+    expect(find.byKey(const Key('card_client_app_status')), findsOneWidget);
   });
 }

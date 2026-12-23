@@ -5,7 +5,7 @@ import 'dart:io';
 import 'package:flutter/foundation.dart';
 
 import 'package:ota_monitor/config/app_config.dart';
-import 'package:ota_monitor/logging/app_log.dart';
+import 'package:hmi_log/hmi_log.dart';
 import 'package:ota_monitor/ros/ros_keeper.dart';
 
 /// F008: rosbridge WebSocket URL validation, persistence, and live re-keep.
@@ -55,7 +55,7 @@ class SettingsController {
   Future<bool> applyUrl(String newUrl) async {
     final url = newUrl.trim();
     if (!isValidUrl(url)) {
-      appLog('[settings] reject invalid url: $url', level: 'warn');
+      HmiLog.w('ota', 'settings reject invalid url: $url');
       return false;
     }
 
@@ -73,7 +73,7 @@ class SettingsController {
   /// instant; this method only handles the on-disk record.
   Future<bool> applyTheme(String name) async {
     if (name != 'light' && name != 'dark') {
-      appLog('[settings] reject invalid theme: $name', level: 'warn');
+      HmiLog.w('ota', 'settings reject invalid theme: $name');
       return false;
     }
     await _persistTheme(name);
@@ -89,8 +89,7 @@ class SettingsController {
         existing = json.decode(await file.readAsString())
             as Map<String, dynamic>;
       } catch (e) {
-        appLog('[settings] existing config unparseable, overwriting: $e',
-            level: 'warn');
+        HmiLog.w('ota', 'settings existing config unparseable, overwriting: $e');
       }
     } else {
       await file.parent.create(recursive: true);
@@ -104,7 +103,7 @@ class SettingsController {
       flush: true,
     );
     await tmp.rename(file.path);
-    appLog('[settings] persisted theme=$name to ${file.path}');
+    HmiLog.i('ota', 'settings persisted theme=$name to ${file.path}');
   }
 
   Future<void> _persistUrl(String newUrl) async {
@@ -116,8 +115,7 @@ class SettingsController {
         existing = json.decode(await file.readAsString())
             as Map<String, dynamic>;
       } catch (e) {
-        appLog('[settings] existing config unparseable, overwriting: $e',
-            level: 'warn');
+        HmiLog.w('ota', 'settings existing config unparseable, overwriting: $e');
       }
     } else {
       await file.parent.create(recursive: true);
@@ -134,7 +132,7 @@ class SettingsController {
       flush: true,
     );
     await tmp.rename(file.path);
-    appLog('[settings] persisted ${file.path} (url=$newUrl)');
+    HmiLog.i('ota', 'settings persisted ${file.path} (url=$newUrl)');
   }
 
   Future<void> _replaceKeeper(String newUrl) async {

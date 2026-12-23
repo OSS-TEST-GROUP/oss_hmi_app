@@ -13,7 +13,7 @@ import 'ros_keeper.dart';
 
 import 'package:diag_monitor/view/mw_view_page.dart';
 import 'package:diag_monitor/view/web_prompt_bootstrap.dart';
-import 'package:diag_monitor/view/log_overlay.dart';
+import 'package:hmi_log/hmi_log.dart';
 import 'package:diag_monitor/theme/diag_palette.dart';
 
 // L009: Export view widgets for launcher embedding
@@ -52,7 +52,7 @@ Future<void> startRosWithUri(
 void main(List<String> args) {
   //WidgetsFlutterBinding.ensureInitialized();
 
-  runWithLogCapture(() async {
+  runWithHmiLog(tag: 'diag', fileDir: kIsWeb ? null : '/tmp/diag_monitor_logs', () async {
     if (kIsWeb) {
       runApp(
         MaterialApp(
@@ -170,14 +170,7 @@ class _DiagMonitorHomePageState extends State<DiagMonitorHomePage> {
     return Scaffold(
       floatingActionButton: FloatingActionButton(
         tooltip: 'Logs',
-        onPressed: () {
-          showModalBottomSheet(
-            context: context,
-            isScrollControlled: true,
-            backgroundColor: Colors.transparent,
-            builder: (_) => const LogBottomSheet(),
-          );
-        },
+        onPressed: () => showHmiLogSheet(context),
         child: const Icon(Icons.terminal),
       ),
       body: Container(

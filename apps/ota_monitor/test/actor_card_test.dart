@@ -7,6 +7,7 @@ import 'package:mocktail/mocktail.dart';
 import 'package:roslibdart/roslibdart.dart';
 
 import 'package:ota_monitor/controller/ota_collector.dart';
+import 'package:ota_monitor/data/ota_data.dart';
 import 'package:ota_monitor/view/widgets/actor_card.dart';
 
 class _MockRos extends Mock implements Ros {}
@@ -168,5 +169,45 @@ void main() {
     await tester.tap(find.byKey(const Key('btn_send')), warnIfMissed: false);
     await tester.pump();
     expect(published.values.expand((e) => e).isEmpty, isTrue);
+  });
+
+  testWidgets('setSettings: 예시는 흐린 안내로만 보이고, 빈 값으로 Send 하면 보내지 않는다',
+      (tester) async {
+    await pumpCard(tester, kind: OtaRequestKind.setSettings, fields: const [
+      ActorCardField('app', keyName: 'f_app'),
+      ActorCardField('app_settings (JSON)',
+          keyName: 'f_val',
+          multiline: true,
+          hintText: kAppSettingsExample,
+          helperText: kAppSettingsHelp,
+          isRequired: true),
+    ]);
+    final field = tester.widget<TextField>(find.byKey(const Key('f_val')));
+    expect(field.controller!.text, isEmpty, reason: '예시를 값으로 채우면 Send 한 번에 자동 sync 가 켜진다');
+    expect(field.decoration!.hintText, kAppSettingsExample);
+    expect(find.text(kAppSettingsHelp), findsOneWidget);
+
+    ElevatedButton send() =>
+        tester.widget<ElevatedButton>(find.descendant(
+            of: find.byKey(const Key('btn_send')),
+            matching: find.byWidgetPredicate((w) => w is ElevatedButton),
+            matchRoot: true));
+
+    // 앱 이름만 있으면 Send 는 켜져 있지만, 누르면 보내지 않고 이유를 보여 준다
+    await tester.enterText(find.byKey(const Key('f_app')), 'hmi-launcher');
+    await tester.pump();
+    expect(send().onPressed, isNotNull);
+    await tester.tap(find.byKey(const Key('btn_send')), warnIfMissed: false);
+    await tester.pump();
+    expect(published.values.expand((e) => e).where((m) => m['app_settings'] != null), isEmpty);
+    expect(find.textContaining('app_settings (JSON) 을(를) 입력하세요'), findsOneWidget);
+
+    // 입력은 onChanged 가 아니라 controller 변경으로도 반영된다(보드 입력기 대비)
+    field.controller!.text = '{}';
+    await tester.pump();
+    await tester.tap(find.byKey(const Key('btn_send')), warnIfMissed: false);
+    await tester.pump(const Duration(milliseconds: 50));
+    final sent = published.values.expand((e) => e).toList();
+    expect(sent.any((m) => m['app_settings'] == '{}'), isTrue);
   });
 }

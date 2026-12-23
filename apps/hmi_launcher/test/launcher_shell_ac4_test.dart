@@ -2,8 +2,7 @@
 //
 // ROSBRIDGE_URL 미설정/연결실패해도:
 //   - 에러다이얼로그 없이 런처셸 표시
-//   - LauncherBotShell 위젯이 렌더링됨
-//   - AgentSubmitAiService 는 gRPC 연결 없이도 초기화됨 (연결은 런타임 지연)
+//   - LauncherShell 위젯이 렌더링됨
 //   - DBus 어댑터가 rosbridge 와 독립 (enableRos=false 로 격리)
 
 import 'package:flutter/material.dart';
@@ -14,13 +13,6 @@ import 'package:hmi_launcher/domain/app_manifest.dart';
 import 'package:hmi_launcher/domain/app_visibility_store.dart';
 import 'package:hmi_launcher/domain/plugin_registry.dart';
 import 'package:hmi_launcher/main.dart';
-
-// Deterministic launcher-bot availability probes — avoid opening a real
-// socket (and leaving a pending connection timer) in widget tests.
-Future<bool> _botUnavailable({required String host, required int port}) async =>
-    false;
-Future<bool> _botAvailable({required String host, required int port}) async =>
-    true;
 
 PluginRegistry _emptyRegistry() {
   return PluginRegistry(const []);
@@ -45,7 +37,7 @@ PluginRegistry _singleAppRegistry() {
 
 void main() {
   setUp(() {
-    // 800x600 크기 설정 (LauncherBotShell 렌더링용)
+    // 800x600 크기 설정 (LauncherShell 렌더링용)
   });
 
   tearDown(() {
@@ -65,7 +57,6 @@ void main() {
       initialRegistry: _emptyRegistry(),
       enableRos: false,
       visibilityStore: AppVisibilityStore.inMemory(),
-      botAvailabilityProbe: _botUnavailable,
     ));
 
     // 에러 다이얼로그 없이 MaterialApp 이 렌더링됐는지 확인
@@ -78,7 +69,7 @@ void main() {
     expect(find.byType(AlertDialog), findsNothing);
   });
 
-  testWidgets('AC4: rosbridge 없이 기동해도 launcher_bot_shell 이 렌더링된다',
+  testWidgets('AC4: rosbridge 없이 기동해도 launcher_shell 이 렌더링된다',
       (tester) async {
     tester.view.physicalSize = const Size(1280, 720);
     tester.view.devicePixelRatio = 1.0;
@@ -89,22 +80,19 @@ void main() {
       initialRegistry: _singleAppRegistry(),
       enableRos: false,
       visibilityStore: AppVisibilityStore.inMemory(),
-      botAvailabilityProbe: _botUnavailable,
     ));
 
-    // LauncherBotShell 이 렌더링됐는지 확인
-    expect(find.byKey(const Key('launcher_bot_shell')), findsOneWidget);
+    // LauncherShell 이 렌더링됐는지 확인
+    expect(find.byKey(const Key('launcher_shell')), findsOneWidget);
     expect(find.byType(AlertDialog), findsNothing);
 
     await tester.pump(const Duration(milliseconds: 300));
     expect(find.byType(AlertDialog), findsNothing);
-
-    // 데몬 미연결 시 봇 진입점(assistant_toggle)은 숨겨진다.
-    expect(find.byKey(const Key('assistant_toggle')), findsNothing);
   });
 
-  testWidgets('데몬 연결 가능하면 launcher_bot 진입점이 노출된다',
-      (tester) async {
+  // AI SDK 런처봇을 걷어낸 뒤 — 상단 Standard/AI SDK 토글, 마이크, 채팅 버튼이
+  // 어떤 경우에도 나오지 않아야 한다.
+  testWidgets('런처에 AI SDK 모드 토글·마이크·채팅 진입점이 없다', (tester) async {
     tester.view.physicalSize = const Size(1280, 720);
     tester.view.devicePixelRatio = 1.0;
     addTearDown(tester.view.resetPhysicalSize);
@@ -114,35 +102,13 @@ void main() {
       initialRegistry: _singleAppRegistry(),
       enableRos: false,
       visibilityStore: AppVisibilityStore.inMemory(),
-      botAvailabilityProbe: _botAvailable,
     ));
-    await tester.pump(); // probe(microtask) 완료 → setState 로 봇 노출
+    await tester.pump(const Duration(milliseconds: 300));
 
-    expect(find.byKey(const Key('assistant_toggle')), findsOneWidget);
-    expect(find.byType(AlertDialog), findsNothing);
-  });
-
-  testWidgets('AC4: AgentSubmitAiService 는 gRPC 서버 없이도 초기화된다',
-      (tester) async {
-    // AgentSubmitAiService 생성이 gRPC 서버 연결 없이 성공해야 한다.
-    // 연결 실패는 generate() 호출 시점에만 발생 (생성자는 안전).
-    tester.view.physicalSize = const Size(1280, 720);
-    tester.view.devicePixelRatio = 1.0;
-    addTearDown(tester.view.resetPhysicalSize);
-    addTearDown(tester.view.resetDevicePixelRatio);
-
-    // HmiLauncherApp 기동 시 AgentSubmitAiService(host: 'localhost', port: 50051) 생성됨.
-    // localhost:50051 이 없어도 기동해야 한다.
-    await tester.pumpWidget(HmiLauncherApp(
-      initialRegistry: _emptyRegistry(),
-      enableRos: false,
-      visibilityStore: AppVisibilityStore.inMemory(),
-      botAvailabilityProbe: _botUnavailable,
-    ));
-
-    await tester.pump();
-    // 에러 다이얼로그가 없는지 확인 (gRPC 서버 없어도 크래시 없음)
-    expect(find.byType(AlertDialog), findsNothing);
-    expect(find.byType(MaterialApp), findsOneWidget);
+    expect(find.byKey(const Key('assistant_toggle')), findsNothing);
+    expect(find.text('AI SDK'), findsNothing);
+    expect(find.text('Standard'), findsNothing);
+    expect(find.byIcon(Icons.mic_none), findsNothing);
+    expect(find.byIcon(Icons.chat_bubble_outline_rounded), findsNothing);
   });
 }

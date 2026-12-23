@@ -4,8 +4,8 @@
 > 바꿔 동일 패턴). **hmi_launcher 를 포함한 전체 앱의 빌드→설치→실행 요약과 launcher
 > 특이사항**(APP_VERSION=3.32.5 고정, `--window-type BG`, path-dep 마운트 등)은
 > [docs/build-install-run-guide.md](../../../docs/build-install-run-guide.md) 를 먼저 보세요.
-> 보드 기본 런처 등록: [board-default-launcher-setup.md](board-default-launcher-setup.md),
-> 재부팅 자동시작: [docs/board-autostart-guide.md](../../../docs/board-autostart-guide.md).
+> 보드 기본 런처 등록: [docs/board/default-launcher-setup.md](../../../docs/board/default-launcher-setup.md),
+> 재부팅 자동시작: [docs/board/autostart-guide.md](../../../docs/board/autostart-guide.md).
 
 ## 개요
 
@@ -54,6 +54,32 @@ docker compose -f docker/compose/docker-compose.yml pull hmi_launcher_builder_ar
 > 원인이 "내 이미지가 낡았다"라는 걸 알아채기 어렵다. 이제 커밋의 `image:` 태그가
 > 툴체인을 지목하므로 그 불일치 자체가 생기지 않는다.
 
+### 1-1a. pubspec.lock 은 **빌더 안에서만** 갱신한다
+
+`pubspec.lock` 은 빌더 툴체인(Flutter 3.32.5)이 푸는 그대로여야 한다. 배포 빌드가
+`flutter pub get --enforce-lockfile` 로 검사하기 때문에, 어긋나면 빌드가 거부된다.
+
+```bash
+apps/docker/script/pub-get.sh                # 전 앱 재생성
+apps/docker/script/pub-get.sh rviz2_panel    # 특정 앱만
+apps/docker/script/pub-get.sh --check        # 밀기 전 확인 (CI 와 같은 판정)
+```
+
+이 스크립트는 대상 앱을 `apps/*/pubspec.yaml` 로 **자동 탐색**한다 — 새 앱이 들어와도
+목록을 고칠 필요가 없다.
+
+> **호스트 Flutter 로 `pub get` 하지 말 것.** 호스트 SDK 는 버전이 다르고,
+> `dart pub get` 은 Flutter SDK 핀(analyzer / meta / test_api 등)을 아예 보지 않는다.
+> 그렇게 만든 lock 이 드리프트의 사실상 유일한 원인이다.
+>
+> **왜 이 스크립트가 생겼나** (2026-09-09): 예전 안내는 compose 의
+> `<APP>_builder_x86` 서비스를 쓰라고 했는데, 빌더 서비스가 없는 앱
+> (`vehicle_data_app` / `vehicle_data_test`)에는 통하지 않았다 — 정작 그 앱들의
+> lock 이 어긋났다. 이제 이미지를 직접 돌려 전 앱에 같은 방법을 쓴다.
+
+CI 의 **"pubspec.lock 정합성 (전 앱)"** job 이 머지 전에 같은 검사를 하므로,
+드리프트는 배포 빌드가 아니라 PR 에서 잡힌다.
+
 ### 1-1b. 툴체인 재생성 (관리자 — Flutter/AGL SDK 버전 올릴 때만)
 
 AGL SDK 취득 경로는 **기본이 Nexus** 이고 S3 는 선택이다:
@@ -74,7 +100,8 @@ AGL_SDK_PASSWORD=... docker compose -f docker/compose/docker-compose.yml \
 # 3) push (태그는 compose 의 image: 와 같아야 한다)
 docker push registry.obigo.com/oss/oss-hmi-builder:x86-flutter3.32.5
 docker push registry.obigo.com/oss/oss-hmi-builder:agl20.0.3-flutter3.32.5
-# 4) compose 의 앱 빌더 image: 태그 12 곳 + pubspec.lock 재생성을 **같은 커밋에** 담는다
+# 4) compose 의 앱 빌더 image: 태그 12 곳 + lock 재생성을 **같은 커밋에** 담는다
+#    lock 재생성:  apps/docker/script/pub-get.sh   (§1-1a)
 ```
 
 **S3 에서 받으려면** `AGL_SDK_SOURCE=s3` 로 바꾸고 AWS 키를 준다:
@@ -202,7 +229,7 @@ docker run --rm \
 
 임의의 x86_64 리눅스 PC 에서 `oss-hmi-launcher` amd64 이미지를 실행할 때는
 [docker/script/run-hmi-x86.sh](../script/run-hmi-x86.sh) 를 쓴다. 코드 변경 없이
-**런타임 설정만** 흡수한다 — rosbridge URL / DISPLAY / uid / GPU / 런처봇.
+**런타임 설정만** 흡수한다 — rosbridge URL / DISPLAY / uid / GPU.
 
 ```bash
 # 로컬에 MMF(rosbridge :9090)가 있는 PC — 그대로
@@ -225,7 +252,6 @@ GPU=nvidia bash docker/script/run-hmi-x86.sh   # nvidia-container-toolkit 필요
 | uid / XDG_RUNTIME_DIR | `id -u` 자동 | 로그인 사용자 uid 자동 반영 (`/run/user/<uid>`) |
 | Xauthority | 불필요 | `xhost +local:` 로 대체(GDM 전용 경로 마운트 제거) |
 | GPU | `auto`(nvidia 감지) | 비-NVIDIA 는 mesa 소프트웨어 GL 폴백 |
-| 런처봇(AI) | `LAUNCHER_BOT_ENABLED=0` | 데몬 있으면 `LAUNCHER_BOT=1 AGENT_HOST=.. AGENT_PORT=..` |
 | **docker 소켓** | 자동 마운트(`/var/run/docker.sock` + docker gid) | 소켓 없으면 건너뛰고 안내 — **rviz2_panel 의 Start/Stop 이 이 소켓을 쓴다** |
 
 #### x86 에서 rviz2_panel 로 rviz2 컨테이너 띄우기

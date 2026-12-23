@@ -14,7 +14,9 @@ class AppPlaceholderPanel extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final accent = AppAccentScope.of(context);
+    // 셸은 AppAccentScope 를 감싸지 않는다(Tesla 레이아웃 이후 앱별 accent 는 모두
+    // LauncherTokens.accent). `of` 를 쓰면 전용 패널이 없는 앱을 열 때 예외가 난다.
+    final accent = AppAccentScope.maybeOf(context) ?? LauncherTokens.accent;
 
     return Container(
       key: Key('app_panel_${app.id}'),

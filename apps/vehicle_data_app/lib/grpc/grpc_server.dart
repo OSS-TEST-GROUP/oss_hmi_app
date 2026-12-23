@@ -1,8 +1,8 @@
-import 'package:flutter/material.dart';
 import 'package:grpc/grpc.dart';
 import 'package:vehicle_data_app/src/generated/VISSv3.0.pbgrpc.dart';
 import 'package:vehicle_data_app/services/sim_bus.dart';
 import 'subscription_registry.dart';
+import 'package:hmi_log/hmi_log.dart';
 
 class VissService extends VISSServiceBase {
   String _now() => DateTime.now().toUtc().toIso8601String();
@@ -23,11 +23,11 @@ class VissService extends VISSServiceBase {
     final pattern = request.path.isEmpty ? '*' : request.path;
     final re = _globToRegexCI(pattern);
 
-    debugPrint('[SUB][REQ] subId=$subId '
+    HmiLog.d('vehicle', 'SUB REQ subId=$subId '
         'client=$clientLabel '
         'path=${request.path} reqId=${request.requestId} ts=${_now()}');
 
-    debugPrint('!!!!---- request 옴!! requestId: ${request.requestId}');
+    HmiLog.d('vehicle', 'subscribe request received: requestId=${request.requestId}');
 
     GrpcServer.instance.subs
         .add(subId, client: clientLabel, pathPattern: pattern);
@@ -64,11 +64,11 @@ class VissService extends VISSServiceBase {
       await for (final pack in SimulatorBus.instance.stream) {
         // 서버 내부에서 비활성화됐거나(= unsubscribe 처리) 클라이언트가 끊었으면 종료
         if (!GrpcServer.instance.subs.isActive(subId)) {
-          debugPrint('[SUB][STOP by unsubscribe] subId=$subId sent=$sent');
+          HmiLog.i('vehicle', 'SUB STOP by unsubscribe subId=$subId sent=$sent');
           break;
         }
         if (call.isCanceled) {
-          debugPrint('[SUB][CANCELLED by client] subId=$subId sent=$sent');
+          HmiLog.i('vehicle', 'SUB CANCELLED by client subId=$subId sent=$sent');
           break;
         }
 
@@ -85,7 +85,7 @@ class VissService extends VISSServiceBase {
         }
         if (filtered.data.isEmpty) continue;
 
-        debugPrint('[TX] subId=$subId client=$clientLabel path=$pattern '
+        HmiLog.i('vehicle', 'TX subId=$subId client=$clientLabel path=$pattern '
             'items=${filtered.data.length} ts=${_now()}');
 
         sent++;
@@ -102,14 +102,14 @@ class VissService extends VISSServiceBase {
     } finally {
       // 스트림 종료 시 레지스트리에서 제거
       GrpcServer.instance.subs.remove(subId);
-      debugPrint('[SUB][END] subId=$subId ts=${_now()}');
+      HmiLog.i('vehicle', 'SUB END subId=$subId ts=${_now()}');
     }
   }
 
   @override
   Future<GetResponseMessage> getRequest(
       ServiceCall call, GetRequestMessage request) async {
-    // debugPrint('!!!!---- getrequest 옴!!\n');
+    // debugPrint('get request received');
     // final resp = GetResponseMessage()
     //   ..status = ResponseStatus.SUCCESS
     //   ..ts = _now();
@@ -121,8 +121,8 @@ class VissService extends VISSServiceBase {
     //   ..dataPack = DataPackages()); // 간단히 빈 DataPackages 반환
 
     // return resp;
-    debugPrint(
-        '!!!!---- getrequest 옴!! path=${request.path} reqId=${request.requestId}');
+    HmiLog.d('vehicle',
+        'get request received: path=${request.path} reqId=${request.requestId}');
 
     final resp = GetResponseMessage()
       ..status = ResponseStatus.SUCCESS
@@ -158,7 +158,7 @@ class VissService extends VISSServiceBase {
       }
     }
 
-    debugPrint('[GET] pattern=$pattern matched=${filtered.data.length} pkgs');
+    HmiLog.i('vehicle', 'GET pattern=$pattern matched=${filtered.data.length} pkgs');
 
     resp.successResponse =
         (GetResponseMessage_SuccessResponseMessage()..dataPack = filtered);
@@ -169,7 +169,7 @@ class VissService extends VISSServiceBase {
   @override
   Future<SetResponseMessage> setRequest(
       ServiceCall call, SetRequestMessage request) async {
-    debugPrint('!!!!---- setrequest 옴!!\n');
+    HmiLog.d('vehicle', 'set request received');
     final resp = SetResponseMessage()
       ..status = ResponseStatus.SUCCESS // 단순 성공만 반환
       ..ts = _now();
@@ -183,7 +183,7 @@ class VissService extends VISSServiceBase {
   @override
   Future<UnsubscribeResponseMessage> unsubscribeRequest(
       ServiceCall call, UnsubscribeRequestMessage request) async {
-    debugPrint('!!!!---- ubsubscribe request 옴!!\n');
+    HmiLog.d('vehicle', 'unsubscribe request received');
     GrpcServer.instance.subs.cancel(request.subscriptionId);
 
     final resp = UnsubscribeResponseMessage()
@@ -192,8 +192,8 @@ class VissService extends VISSServiceBase {
 
     if (request.hasRequestId()) resp.requestId = request.requestId;
 
-    debugPrint(
-        '[UNSUB] subId=${request.subscriptionId} reqId=${request.requestId}');
+    HmiLog.i('vehicle',
+        'UNSUB subId=${request.subscriptionId} reqId=${request.requestId}');
     return resp;
   }
 }
@@ -209,7 +209,7 @@ class GrpcServer {
 
   Future<void> start({int port = 50051, String address = '0.0.0.0'}) async {
     if (_server != null) {
-      debugPrint('[gRPC] start() skipped: already running');
+      HmiLog.i('vehicle', 'gRPC start() skipped: already running');
       return;
     }
 
@@ -223,7 +223,7 @@ class GrpcServer {
       );
 
       await _server!.serve(address: address, port: port);
-      debugPrint('[gRPC] server started on $address:$port');
+      HmiLog.i('vehicle', 'gRPC server started on $address:$port');
     } catch (e) {
       await stop();
       rethrow;
@@ -231,17 +231,17 @@ class GrpcServer {
   }
 
   Future<void> stop() async {
-    debugPrint('[grpc] stop() called.');
+    HmiLog.i('vehicle', 'grpc stop() called.');
     final s = _server;
     _server = null;
     SimulatorBus.instance.close();
     if (s != null) {
-      debugPrint('this is stop() if');
+      HmiLog.d('vehicle', 'this is stop() if');
       await s.shutdown();
       // ignore: avoid_print
-      print('gRPC server stopped');
+      HmiLog.i('vehicle', 'gRPC server stopped');
     } else {
-      debugPrint('[grpc] server is already null.');
+      HmiLog.i('vehicle', 'grpc server is already null.');
     }
   }
 }

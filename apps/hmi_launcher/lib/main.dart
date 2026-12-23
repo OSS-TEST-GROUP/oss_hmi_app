@@ -1,25 +1,28 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:get/get.dart';
+import 'package:hmi_log/hmi_log.dart';
 import 'package:adsw_monitor/theme/adsw_palette.dart' as adsw_theme;
 import 'package:diag_monitor/theme/diag_palette.dart' as diag_theme;
 import 'package:lfc_monitor/main.dart' as lfc;
 import 'package:lfc_monitor/theme/lfc_palette.dart' as lfc_theme;
+import 'package:ota_monitor/main.dart' as ota;
 import 'package:ota_monitor/theme/app_palette.dart' as ota_theme;
 import 'package:roslibdart/roslibdart.dart';
 
 import 'domain/app_visibility_store.dart';
 import 'domain/domain_store.dart';
+import 'domain/workload_mode_store.dart';
 import 'domain/mmf_restarter.dart';
 import 'domain/timezone_store.dart';
 import 'domain/launcher_config.dart';
 import 'domain/plugin_registry.dart';
-import 'launcher_bot/services/launcher_bot_ai_service.dart';
 import 'presentation/keyboard/keyboard_host.dart';
 import 'presentation/shell/launcher_app_area.dart';
-import 'presentation/shell/launcher_bot_shell.dart';
+import 'presentation/shell/launcher_shell.dart';
 import 'presentation/theme/launcher_tokens.dart';
 import 'ros/launcher_ros_keeper.dart';
 
@@ -78,8 +81,10 @@ List<String> _aglFlutterAppsCandidates(String appName) {
   return candidates;
 }
 
+/// 로그는 [runWithHmiLog] 가 모은다. 런처 안의 앱(lfc·adsw·diag·ota…)도 같은 프로세스라
+/// 같은 버퍼·콘솔로 가며, 앱 태그로 구분된다. 태그 없이 찍힌 print 는 'launcher' 로 붙는다.
 void main() {
-  runApp(const HmiLauncherApp());
+  runWithHmiLog(() => runApp(const HmiLauncherApp()), tag: 'launcher');
 }
 
 class HmiLauncherApp extends StatelessWidget {
@@ -88,12 +93,12 @@ class HmiLauncherApp extends StatelessWidget {
     this.initialRegistry,
     this.enableRos = true,
     this.panelBuilder,
-    this.aiService,
     this.visibilityStore,
-    this.botAvailabilityProbe,
     this.timezoneStore,
     this.domainStore,
     this.onDomainRemotePublish,
+    this.workloadModeStore,
+    this.onWorkloadModeRemotePublish,
   });
 
   /// Allows tests to inject a fixture registry so the UI doesn't depend on
@@ -104,22 +109,13 @@ class HmiLauncherApp extends StatelessWidget {
   /// real network connections.
   final bool enableRos;
 
-  /// Optional plugin-panel factory override. Forwarded to [LauncherBotShell]
+  /// Optional plugin-panel factory override. Forwarded to [LauncherShell]
   /// via [LauncherHomePage]; used by tests to skip plugin internals.
   final AppPanelBuilder? panelBuilder;
-
-  /// Optional AI service override. When null [LauncherBotShell] builds its
-  /// own [AgentSubmitAiService]. Tests inject [FallbackLauncherBotAiService]
-  /// to avoid real gRPC connections and long timeouts.
-  final LauncherBotAiService? aiService;
 
   /// F017: Optional visibility store override for tests.
   /// When null, [LauncherHomePage] creates a file-backed store.
   final AppVisibilityStore? visibilityStore;
-
-  /// Optional launcher-bot availability probe override (tests). Forwarded to
-  /// [LauncherBotShell]; when null the shell uses the real daemon probe.
-  final BotAvailabilityProbe? botAvailabilityProbe;
 
   /// Optional timezone store override (tests). When null the page creates a
   /// file-backed store defaulting to Korea (KST).
@@ -132,6 +128,13 @@ class HmiLauncherApp extends StatelessWidget {
   /// 쓴다. 테스트는 가짜를 주입해 "로컬 저장값과 같은 값이 나가는지" 를 본다.
   final Future<DomainPublishResult> Function(int dds, int ros)?
       onDomainRemotePublish;
+
+  /// 워크로드 실행 모드(k3s|docker) 저장소. 테스트는 in-memory 를 주입한다.
+  final WorkloadModeStore? workloadModeStore;
+
+  /// 원격 호스트의 모드 파일 갱신 요청. null 이면 rosbridge keeper 를 쓴다.
+  final Future<DomainPublishResult> Function(String mode)?
+      onWorkloadModeRemotePublish;
 
   @override
   Widget build(BuildContext context) {
@@ -157,12 +160,12 @@ class HmiLauncherApp extends StatelessWidget {
         initialRegistry: initialRegistry,
         enableRos: enableRos,
         panelBuilder: panelBuilder,
-        aiService: aiService,
         visibilityStore: visibilityStore,
-        botAvailabilityProbe: botAvailabilityProbe,
         timezoneStore: timezoneStore,
         domainStore: domainStore,
         onDomainRemotePublish: onDomainRemotePublish,
+        workloadModeStore: workloadModeStore,
+        onWorkloadModeRemotePublish: onWorkloadModeRemotePublish,
       ),
     );
   }
@@ -174,24 +177,20 @@ class LauncherHomePage extends StatefulWidget {
     this.initialRegistry,
     this.enableRos = true,
     this.panelBuilder,
-    this.aiService,
     this.visibilityStore,
-    this.botAvailabilityProbe,
     this.timezoneStore,
     this.domainStore,
     this.onDomainRemotePublish,
+    this.workloadModeStore,
+    this.onWorkloadModeRemotePublish,
   });
 
   final PluginRegistry? initialRegistry;
   final bool enableRos;
   final AppPanelBuilder? panelBuilder;
-  final LauncherBotAiService? aiService;
 
   /// F017: Optional visibility store override for tests.
   final AppVisibilityStore? visibilityStore;
-
-  /// Optional launcher-bot availability probe override (tests).
-  final BotAvailabilityProbe? botAvailabilityProbe;
 
   /// Optional timezone store override (tests).
   final TimezoneStore? timezoneStore;
@@ -204,6 +203,13 @@ class LauncherHomePage extends StatefulWidget {
   final Future<DomainPublishResult> Function(int dds, int ros)?
       onDomainRemotePublish;
 
+  /// 워크로드 실행 모드(k3s|docker) 저장소. 테스트는 in-memory 를 주입한다.
+  final WorkloadModeStore? workloadModeStore;
+
+  /// 원격 호스트의 모드 파일 갱신 요청. null 이면 rosbridge keeper 를 쓴다.
+  final Future<DomainPublishResult> Function(String mode)?
+      onWorkloadModeRemotePublish;
+
   @override
   State<LauncherHomePage> createState() => _LauncherHomePageState();
 }
@@ -213,6 +219,8 @@ class _LauncherHomePageState extends State<LauncherHomePage> {
   late final AppVisibilityStore _visibilityStore;
   late final TimezoneStore _timezoneStore;
   late final DomainStore _domainStore;
+  late final WorkloadModeStore _workloadModeStore;
+  late final Future<void> _workloadModeLoad;
   late LauncherConfig _launcherConfig;
   String _rosStatus = 'Loading';
   LauncherRosKeeper? _rosKeeper;
@@ -239,6 +247,13 @@ class _LauncherHomePageState extends State<LauncherHomePage> {
     // 기록되어 각 서비스는 다음 기동 때 반영한다.
     _domainStore = widget.domainStore ?? _resolveDomainStore();
     _domainStore.load(); // async, best-effort — UI starts on 42
+    // 워크로드 실행 모드(k3s|docker) — 같은 도메인 파일의 OSS_WORKLOAD_MODE 줄. 각 보드의
+    // adsw_manager 가 매 주기 읽으므로 저장하면 재시작 없이 바뀐다.
+    _workloadModeStore = widget.workloadModeStore ??
+        WorkloadModeStore.file(
+            WorkloadModeStore.resolvePath(Platform.environment));
+    // async, best-effort — UI starts on "미설정". 차량 컴퓨트 값과의 비교는 이 읽기가 끝난 뒤에 한다.
+    _workloadModeLoad = _workloadModeStore.load();
     _launcherConfig = LauncherConfig.defaults();
     _loadConfigAndInitRos();
   }
@@ -308,10 +323,25 @@ class _LauncherHomePageState extends State<LauncherHomePage> {
       _registerMockRos();
       return;
     }
-    _rosKeeper = LauncherRosKeeper(_launcherConfig);
-    _rosKeeper!.setRunningAppIds(_runningAppIds);
+    _rosKeeper = _createRosKeeper(_launcherConfig);
     // Start ROS asynchronously but don't await (collectors will handle connection state)
     _rosKeeper!.start();
+  }
+
+  /// 키퍼를 만들고 차량 컴퓨트 모드 수신을 모드 저장소에 잇는다.
+  LauncherRosKeeper _createRosKeeper(LauncherConfig config) {
+    final keeper = LauncherRosKeeper(config)..setRunningAppIds(_runningAppIds);
+    keeper.remoteWorkloadMode
+        .addListener(() => unawaited(_onRemoteWorkloadMode(keeper)));
+    return keeper;
+  }
+
+  /// 차량 컴퓨트가 기준 — 값이 들어오면 이 보드 모드 파일을 맞춘다([WorkloadModeStore.applyRemoteMode]).
+  Future<void> _onRemoteWorkloadMode(LauncherRosKeeper keeper) async {
+    if (!identical(keeper, _rosKeeper) || !mounted) return; // 교체된 옛 키퍼의 알림은 버린다
+    await _workloadModeLoad;
+    if (!mounted) return;
+    await _workloadModeStore.applyRemoteMode(keeper.remoteWorkloadMode.value);
   }
 
   Future<void> _applyRosBridge(Uri rosUrl) async {
@@ -339,8 +369,7 @@ class _LauncherHomePageState extends State<LauncherHomePage> {
     }
 
     await _rosKeeper?.stop();
-    _rosKeeper = LauncherRosKeeper(nextConfig);
-    _rosKeeper!.setRunningAppIds(_runningAppIds);
+    _rosKeeper = _createRosKeeper(nextConfig);
     await _rosKeeper!.start();
     if (mounted) setState(() => _rosStatus = 'Configured');
   }
@@ -405,8 +434,7 @@ class _LauncherHomePageState extends State<LauncherHomePage> {
 
   @override
   Widget build(BuildContext context) {
-    return LauncherBotShell(
-      botAvailabilityProbe: widget.botAvailabilityProbe,
+    return LauncherShell(
       registry: _registry,
       visibilityStore: _visibilityStore,
       timezoneStore: _timezoneStore,
@@ -415,9 +443,9 @@ class _LauncherHomePageState extends State<LauncherHomePage> {
       // docker.sock + docker CLI 를 갖고 있어(rviz2_panel 과 동일 경로) 가능하다.
       mmfRestarter: MmfRestarter(),
       panelBuilder: widget.panelBuilder,
-      aiService: widget.aiService,
       rosUrl: _launcherConfig.rosUrl,
       rosStatus: widget.enableRos ? _rosStatus : 'Disabled',
+      rosLinkState: _rosKeeper?.linkState,
       onRosUrlChanged: _applyRosBridge,
       otaTheme: _launcherConfig.otaTheme,
       adswTheme: _launcherConfig.adswTheme,
@@ -432,6 +460,19 @@ class _LauncherHomePageState extends State<LauncherHomePage> {
           (dds, ros) async =>
               await _rosKeeper?.publishDomainRequest(dds: dds, ros: ros) ??
               DomainPublishResult.failed,
+      workloadModeStore: _workloadModeStore,
+      // 차량 컴퓨트의 모드 파일도 그쪽 domain_agent 만 쓸 수 있다 — 도메인과 같은 경로.
+      onWorkloadModeRemotePublish: widget.onWorkloadModeRemotePublish ??
+          (mode) async =>
+              await _rosKeeper?.publishWorkloadModeRequest(mode) ??
+              DomainPublishResult.failed,
+      // OTA Monitor hides its own Settings gear when embedded, so the launcher
+      // Settings owns the OTA server endpoint/token (same split as lfc's
+      // service mode). The controller is created on demand from the shared
+      // Ros, so this works without OTA Monitor ever being opened — it ships
+      // hidden by default. Returns false only when rosbridge is still down.
+      onOtaServerConfigChanged: (url, token) =>
+          ota.applyOtaServerConfig(url: url, token: token),
       onRunningAppIdsChanged: _handleRunningAppIdsChanged,
     );
   }
@@ -448,7 +489,7 @@ class _LauncherConfigStore {
       final json = jsonDecode(raw) as Map<String, dynamic>;
       return LauncherConfig.fromJson(json);
     } catch (error) {
-      debugPrint('[LauncherConfig] failed to load ${file.path}: $error');
+      HmiLog.w('launcher', 'config failed to load ${file.path}', error: error);
       return defaults;
     }
   }
@@ -469,9 +510,9 @@ class _LauncherConfigStore {
     try {
       await file.parent.create(recursive: true);
       await file.writeAsString('$json\n');
-      debugPrint('[LauncherConfig] saved: ${file.path}');
+      HmiLog.i('launcher', 'config saved: ${file.path}');
     } catch (error) {
-      debugPrint('[LauncherConfig] failed to save ${file.path}: $error');
+      HmiLog.w('launcher', 'config failed to save ${file.path}', error: error);
     }
   }
 

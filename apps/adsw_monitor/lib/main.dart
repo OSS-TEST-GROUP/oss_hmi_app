@@ -13,7 +13,7 @@ import 'ros_keeper.dart';
 
 import 'package:adsw_monitor/view/adsw_view_page.dart';
 import 'package:adsw_monitor/view/web_prompt_bootstrap.dart';
-import 'package:adsw_monitor/view/log_overlay.dart';
+import 'package:hmi_log/hmi_log.dart';
 import 'package:adsw_monitor/theme/adsw_palette.dart';
 
 // L009: Export view widgets for launcher embedding
@@ -52,7 +52,7 @@ Future<void> startRosWithUri(
 void main(List<String> args) {
   //WidgetsFlutterBinding.ensureInitialized();
 
-  runWithLogCapture(() async {
+  runWithHmiLog(tag: 'adsw', fileDir: kIsWeb ? null : '/tmp/adsw_monitor_logs', () async {
     if (kIsWeb) {
       runApp(
         MaterialApp(
@@ -170,14 +170,7 @@ class _AdswMonitorHomePageState extends State<AdswMonitorHomePage> {
     return Scaffold(
       floatingActionButton: FloatingActionButton(
         tooltip: 'Logs',
-        onPressed: () {
-          showModalBottomSheet(
-            context: context,
-            isScrollControlled: true,
-            backgroundColor: Colors.transparent,
-            builder: (_) => const LogBottomSheet(),
-          );
-        },
+        onPressed: () => showHmiLogSheet(context),
         child: const Icon(Icons.terminal),
       ),
       body: Container(

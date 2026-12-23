@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:get/get.dart';
+import 'package:hmi_log/hmi_log.dart';
 import 'package:roslibdart/roslibdart.dart';
 
 import 'config/app_config.dart';
@@ -46,7 +47,10 @@ class RosKeeperHolder extends ChangeNotifier {
   }
 }
 
-Future<void> main(List<String> args) async {
+/// 단독 실행 진입점. 로그는 [runWithHmiLog] 가 모은다(콘솔·print 가로채기·예외).
+void main(List<String> args) => runWithHmiLog(() => _run(args), tag: 'lfc');
+
+Future<void> _run(List<String> args) async {
   WidgetsFlutterBinding.ensureInitialized();
   appConfig = await loadConfig(args);
   paletteNotifier.value = LfcPalette.fromName(appConfig.theme);

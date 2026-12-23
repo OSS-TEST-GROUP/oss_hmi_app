@@ -84,3 +84,14 @@ const Map<int, String> returnValueText = {
   1: 'SUCCESS',
   2: 'FAIL',
 };
+
+/// SetAppUpdateSettings 입력칸의 흐린 예시(hint) — 칸에 채우지 않는다. 채워 두면 Send 한 번에
+/// 자동 sync 가 켜진다(2026-12-15). 운영자가 직접 입력해야 보낼 수 있다.
+/// OtaManager 는 GetAppUpdateSettings 가 돌려주는 것과 같은 모양(ArgoCD
+/// .spec.syncPolicy.automated)을 받는다: prune/selfHeal/allowEmpty 불리언.
+/// (oss_multisw_framework feat/ota-settings-json — 그 이전 OtaManager 는 on/off 만 받는다)
+const String kAppSettingsExample = '{\n  "prune": true,\n  "selfHeal": true\n}';
+
+/// SetAppUpdateSettings 입력칸 아래 안내.
+const String kAppSettingsHelp =
+    '자동 sync 켜기: {"prune": true, "selfHeal": true}  ·  끄기: {}  ·  on / off 도 가능';
