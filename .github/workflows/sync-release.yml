@@ -1,25 +1,30 @@
 # =============================================================================
-# Public 릴리스 태그 → 사내 배포 브랜치 동기화 워크플로
-# 배치 위치: 사내 저장소 obigo-gov/oss_hmi_app
+# 공개 릴리스 태그 → 공개 deploy 브랜치 동기화 (공개 저장소 전용)
+# 배치 위치: 공개 저장소 OSS-TEST-GROUP/oss_hmi_app
 #            .github/workflows/sync-release.yml
 #
-# 역할: 공개 저장소의 최신 정식 릴리스 태그(vX.Y.Z)를 사내 deploy 브랜치로
-#       받아, 내부 배포 파이프라인이 안정 버전만 바라보게 한다.
-#       (develop 을 그대로 추종하지 않음 → 배포 안정성 확보)
+# 역할: 이 저장소의 최신 정식 릴리스 태그(vX.Y.Z)를 deploy 브랜치로 반영한다.
+#       외부 개발자는 deploy 브랜치를 받으면 항상 최신 정식 릴리스를 얻는다.
+#         git clone -b deploy https://github.com/OSS-TEST-GROUP/oss_hmi_app.git
+#       특정 버전이 필요하면 릴리스 태그(vX.Y.Z)를 쓴다.
 #
-# 정책 근거: 오픈소스 운영정책 §8 (릴리스 및 내부 배포)
+# - pre-release(v1.2.0-rc1 처럼 '-' 가 붙은 태그)는 deploy 에 반영하지 않는다.
+# - deploy 는 이 워크플로만 갱신한다. 직접 push 하거나 PR 대상으로 쓰지 않는다.
+# - 사내 저장소에 있는 같은 이름의 워크플로(사내 deploy 갱신)와는 별개다.
+#   사내 → 공개 publish 는 .github/workflows 를 내보내지 않으므로, 이 파일은
+#   공개 저장소에서 독립적으로 관리한다.
 # =============================================================================
 
 name: Sync Release (deploy)
 
 on:
+  push:
+    tags: ['v*']              # 릴리스 태그를 push 하면 바로 반영
   schedule:
-    - cron: '0 */6 * * *'    # 6시간마다 새 태그 확인
+    - cron: '17 */6 * * *'    # 안전망 — 태그 이벤트를 놓쳤을 때 (6시간마다)
   workflow_dispatch:
 
 env:
-  PUBLIC_OWNER: OSS-TEST-GROUP
-  PUBLIC_REPO: oss_hmi_app
   DEPLOY_BRANCH: deploy
 
 concurrency:
@@ -28,6 +33,8 @@ concurrency:
 
 jobs:
   sync-release:
+    # 포크에서는 돌지 않게 한다 — 포크의 deploy 브랜치를 건드리지 않는다.
+    if: github.repository_owner == 'OSS-TEST-GROUP'
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -36,36 +43,34 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Fetch public tags
-        env:
-          PUBLIC_BOT_TOKEN: ${{ secrets.PUBLIC_BOT_TOKEN }}
-        run: |
-          git remote add public "https://oauth2:${PUBLIC_BOT_TOKEN}@github.com/${PUBLIC_OWNER}/${PUBLIC_REPO}.git"
-          git -c http.https://github.com/.extraheader= fetch public --tags
-
       - name: Resolve latest stable release
         id: rel
         run: |
-          # 정식 릴리스만 선택 (v1.2.0-rc1 같은 pre-release 제외)
-          LATEST=$(git tag -l 'v[0-9]*.[0-9]*.[0-9]*' --sort=-v:refname | grep -v -- '-' | head -1)
+          git fetch --force --tags origin
+          # 정식 릴리스만 고른다 ('-' 가 붙은 pre-release 제외)
+          LATEST=$(git for-each-ref --format='%(refname:strip=2)' --sort=-v:refname \
+                     'refs/tags/v[0-9]*.[0-9]*.[0-9]*' | awk '!/-/' | head -1)
           if [ -z "$LATEST" ]; then
             echo "::notice::정식 릴리스 태그가 아직 없습니다. 건너뜁니다."
             echo "found=false" >> "$GITHUB_OUTPUT"
           else
-            echo "최신 릴리스: $LATEST"
+            echo "최신 정식 릴리스: $LATEST → $(git rev-parse --short "refs/tags/${LATEST}^{commit}")"
             echo "found=true" >> "$GITHUB_OUTPUT"
             echo "tag=$LATEST" >> "$GITHUB_OUTPUT"
           fi
 
       - name: Update deploy branch to release tag
         if: steps.rel.outputs.found == 'true'
+        env:
+          TAG: ${{ steps.rel.outputs.tag }}
         run: |
-          TAG="${{ steps.rel.outputs.tag }}"
-          git branch -f "${DEPLOY_BRANCH}" "$TAG"
-          git push origin "${DEPLOY_BRANCH}" --force-with-lease
-          echo "deploy → $TAG 반영 완료"
-
-      - name: Notify on failure
-        if: failure()
-        run: |
-          echo "TODO: 실패 알림 연동 (Slack/메일 등)"
+          TARGET=$(git rev-parse "refs/tags/${TAG}^{commit}")
+          CURRENT=$(git rev-parse -q --verify "refs/remotes/origin/${DEPLOY_BRANCH}" || true)
+          if [ "$CURRENT" = "$TARGET" ]; then
+            echo "deploy 는 이미 $TAG (${TARGET:0:7}) — 변경 없음"
+            exit 0
+          fi
+          # 읽은 시점의 deploy 위치를 기대값으로 걸어, 그사이 다른 갱신이 있으면 덮어쓰지 않는다
+          git push origin "${TARGET}:refs/heads/${DEPLOY_BRANCH}" \
+              --force-with-lease="${DEPLOY_BRANCH}:${CURRENT}"
+          echo "deploy → $TAG (${TARGET:0:7}) 반영 완료"
