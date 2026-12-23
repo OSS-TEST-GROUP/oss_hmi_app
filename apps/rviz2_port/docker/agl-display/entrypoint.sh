@@ -121,21 +121,60 @@ fi
 rviz_args=()
 if [ -n "${RVIZ_CONFIG:-}" ]; then
     if [ -f "$RVIZ_CONFIG" ]; then
-        # ── 초기 카메라를 에고 추종으로 ────────────────────────────────────────
-        # autoware.rviz 의 기본 뷰는 TopDownOrtho + Target Frame=`viewer` 다. 그런데
-        # `viewer` 는 Autoware 가 **맵 중심에 고정**해 발행하는 static 프레임이다
-        # (실측: map→viewer = 3749.7, 73724.3). 에고가 거기서 멀어지면 화면 밖으로
-        # 나가 "차량이 안 보인다"가 된다 (Scale 10 → 가시범위 약 93×95m, 실측에서
-        # 에고가 230m 밖). 모델·메시는 정상 로드된 상태였고 카메라만의 문제.
-        # Current View 의 Target Frame 만 base_link 로 바꿔 카메라가 에고를 따라가게
-        # 한다. 저장된 뷰(ThirdPersonFollower / TopDownOrtho@viewer)는 그대로 남아
-        # rviz Views 패널에서 선택 가능. 맵 중심 고정을 원하면 -e RVIZ_FOLLOW_EGO=0.
-        if [ "${RVIZ_FOLLOW_EGO:-1}" = "1" ] && grep -q "Target Frame: viewer" "$RVIZ_CONFIG"; then
-            # 첫 번째 것만 = Views: Current 블록 (Saved 목록은 건드리지 않음)
-            if sed '0,/Target Frame: viewer/s//Target Frame: base_link/' \
-                   "$RVIZ_CONFIG" > /tmp/rviz-follow.rviz 2>/dev/null; then
-                RVIZ_CONFIG=/tmp/rviz-follow.rviz
-                echo "▶ 초기 뷰를 에고 추종으로 전환(Target Frame: viewer → base_link)"
+        # ── 초기 카메라: 에고 추종(기본) | 지도 전체 ─────────────────────────────
+        # autoware.rviz 의 기본 뷰는 TopDownOrtho + Target Frame=`viewer` + Scale 10 이다. `viewer` 는
+        # Autoware 가 **맵 중심에 고정**해 발행하는 static 프레임(K-City 실측: map→viewer =
+        # 2585.0, 24029.7)이라 에고가 멀어지면 화면 밖으로 나가고, Scale 10(10 px/m)이면 약 90 m 만
+        # 보여 경로·목적지도 거의 안 보였다.
+        #   RVIZ_VIEW=ego (기본) — Target Frame 을 base_link 로: 카메라가 에고를 따라간다(위치만 —
+        #       TopDownOrtho 는 회전하지 않는다). Scale 은 RVIZ_VIEW_SCALE(기본 10 px/m — autoware.rviz 원래 값,
+        #       에고 둘레 약 ±42×±50 m). 화면↔지도 좌표가 "에고 위치 + 고정 배율" 이라 화면 안(약 40 m 앞)의
+        #       목적지는 2D Goal Pose 로 찍을 수 있다. 더 넓게 보려면 RVIZ_VIEW_SCALE 을 낮춘다(2·4 를 써 봤지만
+        #       지도가 작다는 피드백으로 원래 10 으로 되돌렸다 — 2026-10-28).
+        #   RVIZ_VIEW=map — viewer 중심 고정. Scale 은 RVIZ_VIEW_SCALE(기본 1 — K-City 244×900 m 전체),
+        #       중심은 RVIZ_MAP_X/Y(viewer 기준 m, 기본 0).
+        # RVIZ_FOLLOW_EGO=0 은 map 으로 본다(하위 호환). Current 블록만 바꾼다 — 저장된 뷰는 Views 패널.
+        _view="${RVIZ_VIEW:-ego}"
+        [ "${RVIZ_FOLLOW_EGO:-}" = "0" ] && _view=map
+        if [ "$_view" = map ]; then _scale="${RVIZ_VIEW_SCALE:-1}"; else _scale="${RVIZ_VIEW_SCALE:-10}"; fi
+        if grep -q "Target Frame: viewer" "$RVIZ_CONFIG"; then
+            # 에고 추종이면 저장된 뷰 "TopDownOrtho"(viewer 고정) 자리에 두 뷰를 둔다 — Views 패널에서
+            # 더블탭으로 바꾼다(보드는 터치뿐이라 휠·오른쪽 드래그 줌을 못 쓴다 — 실측):
+            #   "Ego Follow"  base_link, Scale ${_scale}         — 처음 뷰로 되돌리기
+            #   "Goal Pick"   base_link, Scale RVIZ_GOAL_VIEW_SCALE(기본 2 — 앞쪽 약 250 m 가 화면에 든다)
+            # 순서가 중요하다: 더블탭한 항목은 펼쳐져 아래 항목을 밀어 내리므로, 되돌릴 Ego Follow 를 위에 둔다.
+            if awk -v view="$_view" -v scale="$_scale" -v gscale="${RVIZ_GOAL_VIEW_SCALE:-2}" \
+                   -v mx="${RVIZ_MAP_X:-0}" -v my="${RVIZ_MAP_Y:-0}" '
+                function saved(name, sc) {
+                    print "      - Angle: 0"
+                    print "        Class: rviz_default_plugins/TopDownOrtho"
+                    print "        Invert Z Axis: false"
+                    print "        Name: " name
+                    print "        Near Clip Distance: 0.009999999776482582"
+                    print "        Scale: " sc
+                    print "        Target Frame: base_link"
+                    print "        Value: TopDownOrtho (rviz)"
+                    print "        X: 0"
+                    print "        Y: 0"
+                }
+                /^    Current:/ { cur = 1 }
+                /^    Saved:/   { cur = 0; sav = 1; print; next }
+                /^[^ ]/ || /^  [^ ]/ { if (sav && view == "ego") { saved("Ego Follow", scale); saved("Goal Pick", gscale) } sav = 0; skip = 0 }
+                sav && /^      - / { skip = 0 }
+                sav && view == "ego" && /^      - Angle: / { skip = 1 }      # 기존 TopDownOrtho(viewer) 항목은 뺀다
+                skip { next }
+                cur && view == "ego" && /^      Target Frame: viewer$/ { sub(/viewer$/, "base_link") }
+                cur && /^      Scale: /                                { $0 = "      Scale: " scale }
+                cur && view == "map" && /^      X: /                   { $0 = "      X: " mx }
+                cur && view == "map" && /^      Y: /                   { $0 = "      Y: " my }
+                { print }
+            ' "$RVIZ_CONFIG" > /tmp/rviz-view.rviz 2>/dev/null && [ -s /tmp/rviz-view.rviz ]; then
+                RVIZ_CONFIG=/tmp/rviz-view.rviz
+                if [ "$_view" = ego ]; then
+                    echo "▶ 초기 뷰를 에고 추종으로 전환(Target Frame: viewer → base_link, Scale ${_scale} px/m)"
+                else
+                    echo "▶ 초기 뷰: 지도 전체(Target Frame viewer 고정, Scale ${_scale} px/m, X ${RVIZ_MAP_X:-0} Y ${RVIZ_MAP_Y:-0})"
+                fi
             fi
         fi
 
@@ -253,7 +292,13 @@ fi
 
 # --ros-args 는 ROS 인자 파싱 규칙상 **맨 끝**에 와야 한다(뒤에 오는 건 모두 ROS 인자).
 if [ "$DISPLAY_MODE" = "cage" ]; then
-    echo "▶ cage + rviz2 시작 (host socket: $WAYLAND_DISPLAY, SW-GL=$LIBGL_ALWAYS_SOFTWARE)"
+    # cage(wlroots wayland 백엔드)가 하드웨어 커서 경로에서 죽는다(63 실측 2026-10-28, 종료 133):
+    #   seat 'default' offering pointer → creating pointer for output 'WL-1'
+    #   cage: backend/wayland/output.c: update_wl_output_cursor: Assertion `output->enter_serial' failed.
+    # 호스트 컴포지터가 운영 중에 포인터를 내주면(USB 마우스가 꽂힌 보드) 포인터 enter 전에 커서를
+    # 설정하다 assert 에 걸린다. 소프트웨어 커서로 그리면 그 경로(set_cursor)를 타지 않는다.
+    export WLR_NO_HARDWARE_CURSORS="${WLR_NO_HARDWARE_CURSORS:-1}"
+    echo "▶ cage + rviz2 시작 (host socket: $WAYLAND_DISPLAY, SW-GL=$LIBGL_ALWAYS_SOFTWARE, SW-cursor=$WLR_NO_HARDWARE_CURSORS)"
     exec cage -- ros2 run rviz2 rviz2 "${rviz_args[@]}" "$@" "${ros_args[@]}"
 else
     echo "▶ rviz2 시작 (호스트 X11 직행, DISPLAY=$DISPLAY, SW-GL=$LIBGL_ALWAYS_SOFTWARE)"

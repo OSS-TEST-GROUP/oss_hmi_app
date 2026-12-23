@@ -101,4 +101,92 @@ void main() {
       expect(MwType.autosar.value, 2);
     });
   });
+
+  group('LifecycleEvent 상세', () {
+    LifecycleEvent mk(LifecycleEventKind kind,
+            {String? detail, EventSource source = EventSource.notified,
+            Map<String, String> details = const {}}) =>
+        LifecycleEvent(
+          timestamp: DateTime(2026, 12, 11),
+          serviceName: 'x',
+          from: ServiceState.notRunning,
+          to: ServiceState.running,
+          kind: kind,
+          detail: detail,
+          source: source,
+          details: details,
+        );
+
+    test('기본 출처는 notify, 상세는 비어 있다', () {
+      final e = mk(LifecycleEventKind.stateChange);
+      expect(e.source, EventSource.notified);
+      expect(e.details, isEmpty);
+      expect(e.toLogLine(), 'event: x: NOT_RUNNING → RUNNING [MMF notify]');
+    });
+
+    test('toLogLine 은 상세를 k=v 로 잇는다', () {
+      final e = mk(LifecycleEventKind.ctrlStartServiceResponse,
+          detail: 'SUCCESS',
+          source: EventSource.responded,
+          details: const {'latency': '5 ms', 'attempt': '1'});
+      expect(e.toLogLine(),
+          'event: ctrl start svc  x  SUCCESS [ctrl response] latency=5 ms attempt=1');
+    });
+
+    test('isFailure: FAILED·BLOCKED 문구 또는 blocked 출처', () {
+      expect(mk(LifecycleEventKind.updateList, detail: 'SUCCESS').isFailure, isFalse);
+      expect(mk(LifecycleEventKind.updateList).isFailure, isFalse);
+      expect(mk(LifecycleEventKind.updateList, detail: 'FAILED (ret=1)').isFailure, isTrue);
+      expect(mk(LifecycleEventKind.updateList, detail: 'BLOCKED — x').isFailure, isTrue);
+      expect(mk(LifecycleEventKind.updateList, source: EventSource.blocked).isFailure,
+          isTrue);
+    });
+
+    test('isContainerTarget: 컨테이너 종류만 true', () {
+      expect(mk(LifecycleEventKind.containerStateChange).isContainerTarget, isTrue);
+      expect(mk(LifecycleEventKind.ctrlStartContainerResponse).isContainerTarget, isTrue);
+      expect(mk(LifecycleEventKind.ctrlStopContainerResponse).isContainerTarget, isTrue);
+      expect(mk(LifecycleEventKind.ctrlStartServiceResponse).isContainerTarget, isFalse);
+    });
+
+    test('EventSource 표시 문구', () {
+      expect(EventSource.values.map((s) => s.tag),
+          ['req', 'notify', 'report', 'resp', 'blocked']);
+      expect(EventSource.requested.label, contains('before MMF confirms'));
+      expect(EventSource.reported.label, contains('periodic'));
+    });
+  });
+
+  test('visibleExitCode: null·-1·0 은 숨기고 나머지는 그대로', () {
+    expect(visibleExitCode(null), isNull);
+    expect(visibleExitCode(-1), isNull);
+    expect(visibleExitCode(0), isNull);
+    expect(visibleExitCode(255), 255);
+  });
+
+  group('종료 코드 의미', () {
+    test('정해진 코드', () {
+      expect(exitCodeMeaning(0), 'success');
+      expect(exitCodeMeaning(1), 'general error');
+      expect(exitCodeMeaning(2), contains('invalid argument'));
+      expect(exitCodeMeaning(125), contains('docker run failed'));
+      expect(exitCodeMeaning(126), contains('cannot execute'));
+      expect(exitCodeMeaning(127), 'command not found');
+      expect(exitCodeMeaning(255), contains('exit(-1)'));
+    });
+
+    test('128+N 은 신호 N, 이름을 아는 신호는 이름까지', () {
+      expect(exitCodeMeaning(143), 'killed by signal 15 (SIGTERM — terminated (docker stop / shutdown))');
+      expect(exitCodeMeaning(134), contains('SIGABRT'));
+      expect(exitCodeMeaning(130), contains('SIGINT'));
+      expect(exitCodeMeaning(150), 'killed by signal 22');
+    });
+
+    test('그 밖의 값', () {
+      expect(exitCodeMeaning(3), 'application-defined error');
+      expect(exitCodeMeaning(200), 'application-defined error');
+      expect(exitCodeMeaning(-5), 'abnormal / unknown');
+      expect(describeExitCode(127), '127: command not found');
+    });
+  });
 }

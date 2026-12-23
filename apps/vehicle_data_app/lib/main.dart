@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:vehicle_data_app/grpc/grpc_server.dart';
 import 'package:vehicle_data_app/grpc/grpc_client.dart';
 import 'package:vehicle_data_app/pages/receiver_page.dart';
+import 'package:hmi_log/hmi_log.dart';
 
 final grpcClient = GrpcClient(
   host: '127.0.0.1',
@@ -9,16 +10,18 @@ final grpcClient = GrpcClient(
   path: '*',
 );
 
-void main() async {
+/// 단독 실행 진입점. 로그는 [runWithHmiLog] 가 모은다.
+void main() => runWithHmiLog(_run, tag: 'vehicle');
+
+Future<void> _run() async {
   WidgetsFlutterBinding.ensureInitialized();
 
   // 서버를 백그라운드로 시작 (UI 블로킹 방지)
   try {
     await GrpcServer.instance.start(port: 50052, address: '0.0.0.0');
-    debugPrint('[main] start() returned');
+    HmiLog.i('vehicle', 'main start() returned');
   } catch (e) {
-    // ignore: avoid_print
-    print('Failed to start gRPC server: $e');
+    HmiLog.w('vehicle', 'Failed to start gRPC server: $e');
   }
   runApp(const VehicleDataApp());
 }

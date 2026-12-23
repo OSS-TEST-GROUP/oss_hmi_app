@@ -48,7 +48,7 @@ echo "[INFO] XDG_RUNTIME_DIR=${XDG_RUNTIME_DIR}"
 # 단, `--window-type BG` 로 뜨는 경우는 **자기활성화를 하지 않는다**. BG(AGL 배경 롤)는
 # 그 자체로 출력 전체를 차지하고 항상 앱 아래에 있어 풀화면 롤·활성화가 불필요하며,
 # 풀화면 롤을 주면 앱 위로 올라가 rviz2 가 가려진다(보드 실측). BG 는 AGL 기본
-# 홈스크린을 대체하는 구성 — docs/rviz2/board-launcher-fullscreen-guide.md 참고.
+# 홈스크린을 대체하는 구성 — docs/board/launcher-fullscreen-guide.md 참고.
 WL_SOCK="${XDG_RUNTIME_DIR:-/run/user/1001}/${WAYLAND_DISPLAY:-wayland-0}"
 case " $* " in *" BG "*) WINDOW_TYPE_BG=1 ;; *) WINDOW_TYPE_BG=0 ;; esac
 if [ "$WINDOW_TYPE_BG" = "1" ]; then

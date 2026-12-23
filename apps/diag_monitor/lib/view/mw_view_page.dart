@@ -128,6 +128,7 @@ class MwViewPageState extends State<MwViewPage>
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
+          _buildLastErrorBanner(),
           Row(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
@@ -332,5 +333,43 @@ class MwViewPageState extends State<MwViewPage>
         ],
       ),
     );
+  }
+
+  /// 새로고침 실패·응답 없음을 보여 준다. 예전에는 lastError 를 채우기만 하고 화면에 내지 않아
+  /// 연결이 끊긴 채 Refresh 를 눌러도 아무 일도 없는 것처럼 보였다.
+  Widget _buildLastErrorBanner() {
+    const bg = Color(0xFFFFF1F0);
+    const fg = Color(0xFFB42318);
+    return Obx(() {
+      final e = _mwCollector.lastError.value;
+      if (e == null) return const SizedBox.shrink();
+      return Container(
+        key: const Key('diag_last_error_banner'),
+        width: double.infinity,
+        margin: const EdgeInsets.only(bottom: 16),
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+        decoration: BoxDecoration(
+          color: bg,
+          borderRadius: BorderRadius.circular(6),
+        ),
+        child: Row(
+          children: [
+            const Icon(Icons.error_outline, color: fg, size: 18),
+            const SizedBox(width: 8),
+            Expanded(
+              child: Text(e,
+                  style: const TextStyle(
+                      color: fg, fontSize: 13, fontWeight: FontWeight.w500)),
+            ),
+            IconButton(
+              key: const Key('diag_last_error_close'),
+              icon: const Icon(Icons.close, color: fg, size: 16),
+              visualDensity: VisualDensity.compact,
+              onPressed: () => _mwCollector.lastError.value = null,
+            ),
+          ],
+        ),
+      );
+    });
   }
 }

@@ -35,20 +35,46 @@ void main() {
       expect(client.isConnected, isTrue);
     });
 
-    test('connectTo reconnects with new host and port and fetches latest', () async {
+    test('connectTo reconnects with new host and port and subscribes', () async {
       await client.connectTo(host: '127.0.0.1', port: testPort, path: 'Vehicle.Speed');
       expect(client.isConnected, isTrue);
+      expect(client.isSubscribed, isTrue);
       expect(client.path, 'Vehicle.Speed');
+
+      // 다시 연결해도 구독은 하나만 남는다
+      await client.connectTo(host: '127.0.0.1', port: testPort, path: 'Vehicle.Speed');
+      expect(client.isSubscribed, isTrue);
     });
 
-    test('changePath updates path and fetches latest when connected', () async {
+    test('changePath updates path and resubscribes when connected', () async {
       final unconnClient = GrpcClient(host: '127.0.0.1', port: testPort);
       await unconnClient.changePath('Vehicle.OBD.Speed');
       expect(unconnClient.path, 'Vehicle.OBD.Speed');
+      expect(unconnClient.isSubscribed, isFalse);
 
       await client.connect();
       await client.changePath('Vehicle.CurrentLocation.*');
       expect(client.path, 'Vehicle.CurrentLocation.*');
+      expect(client.isSubscribed, isTrue);
+    });
+
+    test('subscription keeps delivering every new value', () async {
+      final received = <DataPackages>[];
+      final sub = client.events.listen(received.add);
+
+      await client.connectTo(host: '127.0.0.1', port: testPort, path: 'Vehicle.Speed');
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+      final before = received.length;
+
+      for (final v in [10.0, 20.0, 30.0]) {
+        SimulatorBus.instance.pushData({'Vehicle.Speed': v});
+        await Future<void>.delayed(const Duration(milliseconds: 100));
+      }
+      expect(received.length - before, greaterThanOrEqualTo(3));
+
+      await client.unsubscribe();
+      expect(client.isSubscribed, isFalse);
+      await sub.cancel();
     });
 
     test('fetchLatest and getOnce push data to events stream', () async {

@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:get/get.dart';
 import 'package:mocktail/mocktail.dart';
@@ -81,6 +83,22 @@ void main() {
       for (final t in reqTopics) {
         verify(() => t.advertise()).called(1);
       }
+    });
+
+    test('a drop on the bound Ros clears ready',
+        () async {
+      // Send must not stay enabled on a dead binding — a request sent right
+      // after a reconnect was lost before the watchdog rebound.
+      final status = StreamController<Status>.broadcast();
+      when(() => mockRos.statusStream).thenAnswer((_) => status.stream);
+      await initTopics();
+      expect(collector.isReady, isTrue);
+
+      status.add(Status.closed);
+      await Future<void>.delayed(Duration.zero);
+      expect(collector.isReady, isFalse,
+          reason: 'watchdog rebinds once the link is back (_setup is false)');
+      await status.close();
     });
   });
 
@@ -353,6 +371,25 @@ void main() {
       await sub.cancel();
     });
 
+    test('토픽이 있어도 연결이 끊겼으면(ready=false) 보내지 않고 오류를 낸다', () async {
+      await initTopics();
+      collector.readyNotifier.value = false; // 바인딩된 Ros 가 끊긴 상태
+      final events = <String>[];
+      final sub = collector.errors.listen(events.add);
+
+      collector.requestAppSettings('AppX');
+      collector.requestAppList();
+      collector.deleteClient(3);
+      await Future<void>.delayed(Duration.zero);
+
+      for (final t in reqTopics) {
+        verifyNever(() => t.publish(any()));
+      }
+      expect(events, hasLength(3));
+      expect(events.first, contains('연결되지 않음'));
+      await sub.cancel();
+    });
+
     test('_publish does not emit when the topic is ready', () async {
       await initTopics();
       final events = <String>[];
@@ -614,6 +651,116 @@ void main() {
       final removed = shortCollector.sweepExpiredRequests();
       expect(removed, 1);
       expect(shortCollector.pendingRequestCount, 0);
+    });
+  });
+
+  // ── App List 상태·자동 갱신 (2026-12-15) ─────────────────────────────────
+  // 타일이 항상 "Unknown" 이었다 — status 는 NotifyAppUpdateStatus(SetAppUpdate 뒤에만 옴)
+  // 로만 채워졌고, GetAppUpdateStateResponse 의 sync 상태는 쓰이지 않았다.
+
+  group('App List status + auto refresh', () {
+    Matcher stateRequestFor(String app) => predicate<Map<String, dynamic>>(
+        (m) => m['app_name'] == app && m['id'] is int);
+
+    test('GetAppUpdateStateResponse JSON status fills the tile status', () {
+      collector.onStateResponse(<String, dynamic>{
+        'app_name': 'hmi-launcher',
+        'app_state_info':
+            '{"operationState":"Succeeded","revision":"abc","status":"Synced"}',
+        'ret_code': 1,
+      });
+      final app =
+          collector.appList.firstWhere((a) => a['name'] == 'hmi-launcher');
+      expect(app['status'], 'Synced');
+    });
+
+    test('non-JSON or status-less state keeps the previous status', () {
+      collector.onNotifyStatus(
+          <String, dynamic>{'app_name': 'AppX', 'status': 'Running'});
+      collector.onStateResponse(<String, dynamic>{
+        'app_name': 'AppX',
+        'app_state_info': 'not-json',
+        'ret_code': 1,
+      });
+      collector.onStateResponse(<String, dynamic>{
+        'app_name': 'AppX',
+        'app_state_info': '{"operationState":"None"}',
+        'ret_code': 1,
+      });
+      final app = collector.appList.firstWhere((a) => a['name'] == 'AppX');
+      expect(app['status'], 'Running');
+    });
+
+    test('syncStatusOf parses only a non-empty string status', () {
+      expect(OtaCollector.syncStatusOf('{"status":"OutOfSync"}'), 'OutOfSync');
+      expect(OtaCollector.syncStatusOf('{"status":""}'), isNull);
+      expect(OtaCollector.syncStatusOf('{"status":3}'), isNull);
+      expect(OtaCollector.syncStatusOf('[]'), isNull);
+      expect(OtaCollector.syncStatusOf(''), isNull);
+      expect(OtaCollector.syncStatusOf(null), isNull);
+    });
+
+    test('GetAppListResponse asks the state of every listed app once',
+        () async {
+      await initTopics();
+      collector.onGetAppListResponse({
+        'app_names': ['a', 'b', 'a'],
+        'owner_client_ids': [0, 0, 1],
+        'ret_code': 1,
+      });
+      // reqTopics[2] is the GetAppUpdateState request slot (factory order).
+      verify(() => reqTopics[2].publish(any(that: stateRequestFor('a'))))
+          .called(1);
+      verify(() => reqTopics[2].publish(any(that: stateRequestFor('b'))))
+          .called(1);
+    });
+
+    test('a finished NotifyAppUpdateStatus re-queries the sync state',
+        () async {
+      await initTopics();
+      collector.onNotifyStatus(
+          <String, dynamic>{'app_name': 'app1', 'status': 'Running'});
+      verifyNever(() => reqTopics[2].publish(any(that: stateRequestFor('app1'))));
+      collector.onNotifyStatus(
+          <String, dynamic>{'app_name': 'app1', 'status': 'Succeeded'});
+      verify(() => reqTopics[2].publish(any(that: stateRequestFor('app1'))))
+          .called(1);
+    });
+
+    test('refresh timer re-requests the app list only while connected',
+        () async {
+      Get.reset();
+      Get.put<Ros>(mockRos);
+      final resp = List.generate(7, (_) => MockTopic());
+      final req = List.generate(6, (_) => MockTopic());
+      for (final t in [...resp, ...req]) {
+        when(() => t.subscribe(any())).thenAnswer((_) async {});
+        when(() => t.advertise()).thenAnswer((_) async {});
+        when(() => t.publish(any())).thenAnswer((_) async {});
+      }
+      int ri = 0, qi = 0;
+      final c = OtaCollector(
+        topicFactory: (ros, name, type) {
+          if (name == otaGetAppListResTopic) return resp[ri++];
+          if (name == otaDeleteClientResTopic) return resp[ri++];
+          if (otaResponseTopics.contains(name)) return resp[ri++];
+          return req[qi++];
+        },
+        // 워치독이 mock Ros 를 다시 묶지 않게 길게 — 바인딩은 아래에서 직접 한다
+        watchdogInterval: const Duration(hours: 1),
+        appListRefreshInterval: const Duration(milliseconds: 40),
+      );
+      c.onInit();
+      // 아직 연결 전 — 보내지 않는다
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+      verifyNever(() => req[4].publish(any()));
+
+      await c.startTopics(mockRos);
+      await Future<void>.delayed(const Duration(milliseconds: 130));
+      c.onClose();
+      // req[4] = GetAppList request slot
+      final calls = verify(() => req[4].publish(any())).callCount;
+      expect(calls, greaterThanOrEqualTo(2));
     });
   });
 }

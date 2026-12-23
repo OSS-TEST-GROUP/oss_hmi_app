@@ -1,5 +1,7 @@
 import 'dart:convert';
 import 'dart:io';
+
+import 'package:hmi_log/hmi_log.dart';
 import 'app_config.dart';
 
 typedef ConfigFileFinder = Future<File?> Function(List<String> args);
@@ -18,7 +20,7 @@ Future<AppConfig> loadConfig(
   final file = await (finder ?? _findConfigFile)(args);
 
   if (file == null) {
-    stderr.writeln('[config] no config file found; using defaults');
+    HmiLog.i('ota', 'config: no config file — using defaults');
     return AppConfig.defaults();
   }
 
@@ -26,12 +28,12 @@ Future<AppConfig> loadConfig(
     final txt = await file.readAsString();
     final map = json.decode(txt) as Map<String, dynamic>;
     final cfg = AppConfig.fromJson(map);
-    stdout.writeln('[config] loaded: ${file.path} (ros=${cfg.rosUrl})');
+    HmiLog.i('ota', 'config: ${file.path} (ros=${cfg.rosUrl})');
     return cfg;
   } catch (e) {
     final msg =
         '설정 파일(${file.path}) 파싱에 실패하여 기본값을 사용합니다.\n원인: $e';
-    stderr.writeln('[config] $msg');
+    HmiLog.w('ota', 'config: $msg');
     lastConfigLoadWarning = msg;
     return AppConfig.defaults();
   }

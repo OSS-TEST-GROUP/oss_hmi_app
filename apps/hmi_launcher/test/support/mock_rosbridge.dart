@@ -26,8 +26,20 @@ class MockRosbridge {
   int get clientCount => _clients.length;
   Set<String> get subscribedTopics => _subs.keys.toSet();
 
-  Future<void> start() async {
-    _server = await HttpServer.bind('localhost', 0);
+  /// true 면 실제 rosbridge 처럼 받은 publish 를 그 토픽 구독자에게 되돌려 준다
+  /// (같은 연결 포함 — 런처의 연결 확인 probe 가 이것으로 왕복을 잰다).
+  bool echoPublishes = false;
+
+  /// true 면 소켓은 열어 둔 채 아무것도 보내지 않는다 — 케이블이 빠졌거나 상대가 멈춰
+  /// TCP 가 아직 끊김을 모르는 상태를 흉내 낸다.
+  bool silent = false;
+
+  /// 지금 떠 있는 서버가 받은 advertise 토픽 (stop 하면 비운다 — 재기동한 rosbridge 처럼).
+  final Set<String> advertisedTopics = {};
+
+  /// [port] 를 주면 그 포트로 다시 뜬다 — rosbridge 재기동 시나리오용.
+  Future<void> start({int port = 0}) async {
+    _server = await HttpServer.bind('localhost', port);
     _server!.listen((HttpRequest req) async {
       if (!WebSocketTransformer.isUpgradeRequest(req)) {
         req.response.statusCode = HttpStatus.badRequest;
@@ -51,6 +63,7 @@ class MockRosbridge {
     }
     _clients.clear();
     _subs.clear();
+    advertisedTopics.clear();
     await _server?.close(force: true);
     _server = null;
   }
@@ -90,15 +103,23 @@ class MockRosbridge {
         }));
         break;
       case 'advertise':
+        final t = msg['topic'] as String?;
+        if (t != null) advertisedTopics.add(t);
+        break;
       case 'unadvertise':
+        break;
       case 'publish':
-        // 수용만 (heartbeat/상태 발행 등). 필요 시 확장.
+        // 기본은 수용만 (heartbeat/상태 발행 등). echoPublishes 면 구독자에게 되돌린다.
+        final t = msg['topic'] as String?;
+        final m = msg['msg'];
+        if (echoPublishes && t != null && m is Map<String, dynamic>) publish(t, m);
         break;
     }
   }
 
   /// 주어진 토픽 구독자들에게 publish 프레임을 푸시.
   void publish(String topic, Map<String, dynamic> msgPayload) {
+    if (silent) return;
     final frame = jsonEncode({'op': 'publish', 'topic': topic, 'msg': msgPayload});
     for (final ws in _subs[topic] ?? const <WebSocket>{}) {
       ws.add(frame);

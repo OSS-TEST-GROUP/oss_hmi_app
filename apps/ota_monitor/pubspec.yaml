@@ -37,6 +37,9 @@ dependencies:
   cupertino_icons: ^1.0.8
   roslibdart: ^0.0.1-dev+4
   get: ^4.7.2
+  # 공통 로그(형식·콘솔·화면 로그 창·파일). 런처와 같은 버퍼를 쓴다.
+  hmi_log:
+    path: ../hmi_log
   mocktail: ^1.0.4
   mockito: ^5.4.4
 

@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:get/get.dart';
+import 'package:hmi_log/hmi_log.dart';
 import 'package:roslibdart/roslibdart.dart';
 
 import 'config/app_config.dart';
@@ -51,8 +52,7 @@ class RosKeeper {
 
     _statusSub = _ros!.statusStream.listen(
       (s) async {
-        // ignore: avoid_print
-        print('[ROS] status=$s');
+        HmiLog.i('lfc', 'ROS status=$s');
         if (s == Status.connected) {
           await _onConnected();
         } else {
@@ -60,8 +60,7 @@ class RosKeeper {
         }
       },
       onError: (e, _) {
-        // ignore: avoid_print
-        print('[ROS] statusStream error: $e');
+        HmiLog.w('lfc', 'ROS statusStream error', error: e);
       },
     );
 

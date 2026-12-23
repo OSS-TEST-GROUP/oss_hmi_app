@@ -2,7 +2,7 @@ import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'package:roslibdart/roslibdart.dart';
 import '../config/app_config.dart';
-import '../logging/app_log.dart';
+import 'package:hmi_log/hmi_log.dart';
 import 'package:get/get.dart';
 
 typedef RosFactory = Ros Function(String url);
@@ -74,7 +74,7 @@ class RosKeeper {
 
     _statusSub = _ros!.statusStream.listen(
       (s) async {
-        appLog('[ROS] status=$s');
+        HmiLog.i('ota', 'ROS status=$s');
         statusNotifier.value = s;   // F011 — mirror to UI listener
         if (s == Status.connected) {
           await _onConnected();
@@ -82,8 +82,8 @@ class RosKeeper {
           _restored = false;
         }
       },
-      onError: (e, st) => appLog('[ROS] statusStream error: $e', level: 'warn'),
-      onDone: () => appLog('[ROS] statusStream done'),
+      onError: (e, st) => HmiLog.w('ota', 'ROS statusStream error: $e'),
+      onDone: () => HmiLog.i('ota', 'ROS statusStream done'),
     );
 
     _reconnectPoll?.cancel();
@@ -116,6 +116,12 @@ class RosKeeper {
     if (r == null) return;
     if (r.status != Status.connected) return;
     if (_restored) return;
+    // roslibdart reports `connected` as soon as connect() is called, before the
+    // socket opens — a refused connection flips to errored a moment later.
+    // Treating that as a connection reset the failure streak on every retry, so
+    // icon_ros_warning never showed while rosbridge was down (2026-10-31).
+    if (!await _isStableConnected(r)) return;
+    if (_restored || !identical(_ros, r)) return;
 
     try {
       if (!Get.isRegistered<Ros>()) {
@@ -132,7 +138,7 @@ class RosKeeper {
     _restored = true;
     // F007: fresh connection resets the failure streak.
     consecutiveFailures.value = 0;
-    appLog('[ROS] onConnected: restored topics & DI updated');
+    HmiLog.i('ota', 'ROS onConnected: restored topics & DI updated');
   }
 
   Future<bool> _safeCloseWithResult(Ros r) async {
@@ -140,13 +146,13 @@ class RosKeeper {
       await r.close().timeout(const Duration(seconds: 2));
       return true;
     } catch (e) {
-      appLog('[RECON] close timeout/failed: $e', level: 'warn');
+      HmiLog.w('ota', 'RECON close timeout/failed: $e');
       return false;
     }
   }
 
   void _recreateRos() {
-    appLog('[RECON] recreate Ros');
+    HmiLog.i('ota', 'RECON recreate Ros');
 
     _statusSub?.cancel();
     _statusSub = null;
@@ -162,7 +168,7 @@ class RosKeeper {
 
     _statusSub = _ros!.statusStream.listen(
       (s) async {
-        appLog('[ROS] status=$s');
+        HmiLog.i('ota', 'ROS status=$s');
         statusNotifier.value = s;   // F011 — mirror to UI listener
         if (s == Status.connected) {
           await _onConnected();
@@ -170,8 +176,8 @@ class RosKeeper {
           _restored = false;
         }
       },
-      onError: (e, st) => appLog('[ROS] statusStream error: $e', level: 'warn'),
-      onDone: () => appLog('[ROS] statusStream done'),
+      onError: (e, st) => HmiLog.w('ota', 'ROS statusStream error: $e'),
+      onDone: () => HmiLog.i('ota', 'ROS statusStream done'),
     );
   }
 
@@ -199,7 +205,7 @@ class RosKeeper {
           try {
             r.connect();
           } catch (e) {
-            appLog('[RECON] connect threw: $e', level: 'warn');
+            HmiLog.w('ota', 'RECON connect threw: $e');
           }
 
           await Future<void>.delayed(const Duration(seconds: 1));

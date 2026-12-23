@@ -1,4 +1,4 @@
-// Integration tests for plugin embedding (ADR-002) on the LauncherBotShell.
+// Integration tests for plugin embedding (ADR-002) on the LauncherShell.
 //
 // Verifies that plugin panels mount inside the launcher shell on launch
 // (home grid card / app rail), survive round-trips through the home surface,
@@ -56,9 +56,6 @@ Future<void> _pumpApp(WidgetTester tester, PluginRegistry registry) async {
     visibilityStore: AppVisibilityStore.inMemory(),
     enableRos: false,
     panelBuilder: _placeholderPanel,
-    // Deterministic launcher-bot probe — no real socket / pending timer.
-    botAvailabilityProbe: ({required String host, required int port}) async =>
-        false,
   ));
   await tester.pump();
   await tester.pump(const Duration(milliseconds: 200));

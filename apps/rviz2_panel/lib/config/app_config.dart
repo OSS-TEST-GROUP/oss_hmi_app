@@ -87,6 +87,9 @@ class AppConfig {
           '-e', 'WAYLAND_DISPLAY=wayland-0',
           '-e', 'HOME=/tmp',
           '-e', 'LIBGL_ALWAYS_SOFTWARE=1',
+          // 로그 파일 하나의 상한 — 설정 화면에서 보고 바꿀 수 있게 기본값에 둔다. 이 줄이 없는
+          // 옛 저장본에는 컨트롤러가 같은 값을 붙인다(rviz2_controller.dart dockerLogOpts).
+          '--log-opt', 'max-size=20m',
         ],
       );
 

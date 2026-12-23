@@ -3,7 +3,7 @@ import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'package:roslibdart/roslibdart.dart';
 
-import 'package:ota_monitor/logging/app_log.dart';
+import 'package:hmi_log/hmi_log.dart';
 
 /// F021 — Client-service controller for the OTA Monitor.
 ///
@@ -151,9 +151,9 @@ class ClientServiceController extends ChangeNotifier {
       });
 
       _setup = true;
-      appLog('[client] setup complete');
+      HmiLog.i('ota', 'client setup complete');
     } catch (e) {
-      appLog('[client] setup failed: $e', level: 'warn');
+      HmiLog.w('ota', 'client setup failed: $e');
     }
   }
 
@@ -162,8 +162,7 @@ class ClientServiceController extends ChangeNotifier {
   /// the subscription on topicRegistrationResponse).
   Future<void> register(String clientName, List<String> appList) async {
     if (_regPub == null) {
-      appLog('[client] register skipped: setup() not called yet',
-          level: 'warn');
+      HmiLog.w('ota', 'client register skipped: setup() not called yet');
       return;
     }
     try {
@@ -171,9 +170,9 @@ class ClientServiceController extends ChangeNotifier {
         'client_name': clientName,
         'app_list': appList,
       });
-      appLog('[client] register published name=$clientName apps=$appList');
+      HmiLog.i('ota', 'client register published name=$clientName apps=$appList');
     } catch (e) {
-      appLog('[client] register publish error: $e', level: 'warn');
+      HmiLog.w('ota', 'client register publish error: $e');
     }
   }
 
@@ -182,14 +181,14 @@ class ClientServiceController extends ChangeNotifier {
     final id = (msg['client_id'] as num?)?.toInt();
     if (id == null) return;
     _clientId = id;
-    appLog('[client] registration response client_id=$id');
+    HmiLog.i('ota', 'client registration response client_id=$id');
     notifyListeners();
   }
 
   Future<void> _onManagerReady(Map<String, dynamic> msg) async {
     if (!_managerReady) {
       _managerReady = true;
-      appLog('[client] manager ready');
+      HmiLog.i('ota', 'client manager ready');
       notifyListeners();
     }
   }
@@ -221,7 +220,7 @@ class ClientServiceController extends ChangeNotifier {
     // best-effort fast-path for monitors that happen to catch it.
     if (!_managerReady) {
       _managerReady = true;
-      appLog('[client] manager ready (derived from heartbeat)');
+      HmiLog.i('ota', 'client manager ready (derived from heartbeat)');
     }
     notifyListeners();
   }

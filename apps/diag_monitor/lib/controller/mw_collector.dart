@@ -1,11 +1,30 @@
 import 'dart:async';
-import 'package:flutter/material.dart';
 import 'package:get/get.dart';
 import 'package:roslibdart/roslibdart.dart';
+import 'package:hmi_log/hmi_log.dart';
 
 const _statusText = {0: 'UNKNOWN', 1: 'PASS', 2: 'FATAL', 3: 'WARNING'};
 
 const _retText = {0: 'UNKNOWN', 1: 'PASS', 2: 'FAIL'};
+
+/// 이 앱 로그 태그.
+const _tag = 'diag';
+
+/// DiagnosticStatusType(DiagnosticCommon.idl) / DiagnosticRetCode 값.
+const _statusPass = 1;
+const _statusFatal = 2;
+const _statusWarning = 3;
+const _retFail = 2;
+
+/// 진단 상태에 맞는 로그 수준 — FATAL 은 F(시스템 치명), WARNING 은 W, 나머지는 I.
+LogLevel _levelForStatus(int? status) => switch (status) {
+      _statusFatal => LogLevel.fatal,
+      _statusWarning => LogLevel.warn,
+      _ => LogLevel.info,
+    };
+
+String _statusName(int? status) =>
+    status == null ? 'none' : (_statusText[status] ?? '$status');
 
 class DiagNotificationItem {
   final int diagCode;
@@ -59,6 +78,21 @@ class MwCollector extends GetxController {
   Timer? _rosWatchdog;
   Ros? _boundRos;
 
+  /// 목록 요청을 보낸 뒤 이 시간 안에 응답이 없으면 운영자에게 알린다.
+  ///
+  /// 왜 필요한가: roslibdart 는 ping 이 없어서 케이블이 빠져도 소켓이 한참 connected 로
+  /// 남는다. 그때 Refresh 는 요청을 보낸 것처럼 끝나고 목록만 빈 채로 남아, 운영자는
+  /// "진단 항목이 없다" 로 오해한다.
+  static const Duration listResponseTimeout = Duration(seconds: 5);
+  Timer? _listResponseTimer;
+
+  /// 목록 응답 뒤 아직 상세 응답이 안 온 code. 비면 요약을 남긴다.
+  final Set<int> _awaitingInfo = {};
+  Timer? _infoResponseTimer;
+
+  /// code 별 마지막으로 알려진 상태 — Refresh 로 목록을 비워도 남겨, 바뀐 항목만 로그에 남긴다.
+  final Map<int, int?> _knownStatus = {};
+
   bool _advertised = false;
   bool _rebinding = false;
   bool _refreshInFlight = false;
@@ -68,12 +102,21 @@ class MwCollector extends GetxController {
   @override
   void onInit() {
     super.onInit();
+    // 화면 배너 오류는 닫으면 사라지므로 로그에도 남긴다.
+    _lastErrorLog = ever<String?>(lastError, (msg) {
+      if (msg != null) HmiLog.w(_tag, logLine('ui', 'error shown', {'text': msg}));
+    });
     _startRosWatchdog();
   }
+
+  Worker? _lastErrorLog;
 
   @override
   void onClose() {
     _stopRosWatchdog();
+    _lastErrorLog?.dispose();
+    _listResponseTimer?.cancel();
+    _infoResponseTimer?.cancel();
     _clearConnectionState(resetBoundRos: true);
     super.onClose();
   }
@@ -89,27 +132,28 @@ class MwCollector extends GetxController {
       try {
         r = ros;
       } catch (e) {
-        lastError.value = 'ROS instance is not available';
-        debugPrint('[MW] ROS lookup failed: $e');
+        // 배너(ui: error shown)가 경고로 남는다 — 여기는 원인 예외만 debug 로.
+        HmiLog.d(_tag, logLine('request', 'refresh skipped',
+            {'reason': 'ros not ready', 'error': e}));
+        lastError.value = 'Refresh failed — rosbridge is not ready yet.';
         return;
       }
 
       if (r.status != Status.connected) {
-        lastError.value = 'ROS is not connected';
+        lastError.value = 'Refresh failed — rosbridge is disconnected.';
         return;
       }
 
       final ready = await _ensureBoundAndReady(r);
       if (!ready) {
-        lastError.value = 'Failed to prepare diagnostic communication';
+        lastError.value = 'Refresh failed — diagnostic topics are not ready.';
         return;
       }
 
       diagnostics.clear();
       await _sendInfoListRequest();
     } catch (e) {
-      lastError.value = "Refresh failed";
-      debugPrint('[MW] refreshOnce failed: $e');
+      lastError.value = 'Refresh failed: $e';
     } finally {
       isRefreshing.value = false;
       _refreshInFlight = false;
@@ -126,9 +170,7 @@ class MwCollector extends GetxController {
         r = ros;
       } catch (_) {
         if (_boundRos != null || _hasAnyCommObject()) {
-          debugPrint(
-            '[MW] ROS instance unavailable. clearing connection state',
-          );
+          HmiLog.d(_tag, logLine('link', 'topics cleared', {'reason': 'ros unavailable'}));
           _clearConnectionState(resetBoundRos: true);
         }
         return;
@@ -140,17 +182,16 @@ class MwCollector extends GetxController {
 
       if (!connected) {
         if (_boundRos != null || _hasAnyCommObject() || _advertised) {
-          debugPrint('[MW] ROS disconnected. tearing down comms');
+          // 끊김 자체는 RosKeeper 가 link: down 으로 남긴다.
+          HmiLog.d(_tag, logLine('link', 'topics cleared', {'reason': 'disconnected'}));
           _clearConnectionState(resetBoundRos: true);
         }
         return;
       }
 
       if (rosChanged || notReady) {
-        debugPrint(
-          '[MW] watchdog trigger. connected=$connected '
-          'rosChanged=$rosChanged notReady=$notReady',
-        );
+        HmiLog.d(_tag, logLine('link', 'rebind',
+            {'ros_changed': rosChanged, 'not_ready': notReady}));
         await _ensureBoundAndReady(r);
       }
     });
@@ -201,7 +242,7 @@ class MwCollector extends GetxController {
       final advertised = await _ensureAdvertised();
       return advertised && _isCommReady();
     } catch (e) {
-      debugPrint('[MW] _ensureBoundAndReady failed: $e');
+      HmiLog.w(_tag, logLine('link', 'bind failed'), error: e);
       return false;
     } finally {
       _rebinding = false;
@@ -209,11 +250,6 @@ class MwCollector extends GetxController {
   }
 
   void _createAndSubscribeTopics(Ros r) {
-    debugPrint(
-      '[MW] createAndSubscribeTopics. rosChanged='
-      '${_boundRos == null || !identical(_boundRos, r)}',
-    );
-
     _clearConnectionState(resetBoundRos: false);
     _boundRos = r;
 
@@ -264,10 +300,10 @@ class MwCollector extends GetxController {
         await _infoListReqPub!.advertise();
         await _infoReqPub!.advertise();
         _advertised = true;
-        debugPrint('[MW] advertise done (attempt=$attempt)');
+        HmiLog.i(_tag, logLine('link', 'topics ready', {'attempt': attempt}));
         return true;
       } catch (e) {
-        debugPrint('[MW] advertise failed (attempt=$attempt): $e');
+        HmiLog.w(_tag, logLine('link', 'advertise failed', {'attempt': attempt}), error: e);
         if (attempt < maxRetry) {
           await Future.delayed(const Duration(milliseconds: 300));
         }
@@ -278,6 +314,12 @@ class MwCollector extends GetxController {
   }
 
   void _clearConnectionState({required bool resetBoundRos}) {
+    // 재바인딩 경로에서도 불린다 — 옛 요청의 응답 대기를 남기면 재연결 직후 거짓 "응답 없음" 이 뜬다.
+    _listResponseTimer?.cancel();
+    _listResponseTimer = null;
+    _infoResponseTimer?.cancel();
+    _infoResponseTimer = null;
+    _awaitingInfo.clear();
     try {
       _infoListRespSub?.unsubscribe();
     } catch (_) {}
@@ -316,9 +358,14 @@ class MwCollector extends GetxController {
 
     try {
       await _infoListReqPub!.publish({});
-      debugPrint('[MW] DiagnosticInfoListRequest published');
+      HmiLog.i(_tag, logLine('request', 'info list'));
+      _listResponseTimer?.cancel();
+      _listResponseTimer = Timer(listResponseTimeout, () {
+        lastError.value = 'No diagnostic list response (${listResponseTimeout.inSeconds}s) — '
+            'check the link to the vehicle compute or the diagnostics service.';
+      });
     } catch (e) {
-      debugPrint('[MW] list request failed: $e');
+      HmiLog.e(_tag, logLine('request', 'info list failed'), error: e);
     }
   }
 
@@ -327,10 +374,11 @@ class MwCollector extends GetxController {
     if (!_advertised || _infoReqPub == null) return;
 
     try {
-      debugPrint('[MW] send request code=$code name=$name');
       await _infoReqPub!.publish({'diag_code': code, 'diag_name': name});
     } catch (e) {
-      debugPrint('[MW] info request failed: $e');
+      _awaitingInfo.remove(code);
+      HmiLog.e(_tag, logLine('request', 'info failed', {'code': code, 'name': name}),
+          error: e);
     }
   }
 
@@ -385,12 +433,28 @@ class MwCollector extends GetxController {
   }
 
   Future<void> _onInfoListResponse(Map<String, dynamic> msg) async {
-    debugPrint("onInfoListResponse(): $msg");
+    // 우리가 기다리던 응답일 때만 오류를 지운다 — 늦게 온 옛 응답이 "연결이 끊겨 있습니다" 같은
+    // 다른 사유까지 지우면 안 된다.
+    final wasAwaiting = _listResponseTimer != null;
+    _listResponseTimer?.cancel();
+    _listResponseTimer = null;
+    if (wasAwaiting) lastError.value = null;
 
     final codes = _asList(msg['diag_codes']);
     final names = _asList(msg['diag_names']);
 
     final int n = codes.length < names.length ? codes.length : names.length;
+    HmiLog.i(_tag, logLine('response', 'info list', {'count': n}));
+    if (codes.length != names.length) {
+      HmiLog.w(_tag, logLine('response', 'info list mismatch',
+          {'codes': codes.length, 'names': names.length}));
+    }
+
+    _awaitingInfo
+      ..clear()
+      ..addAll(codes.take(n).map(_toInt));
+    _infoResponseTimer?.cancel();
+    _infoResponseTimer = n == 0 ? null : Timer(listResponseTimeout, _onInfoResponsesTimedOut);
 
     for (int i = 0; i < n; i++) {
       final code = _toInt(codes[i]);
@@ -412,14 +476,23 @@ class MwCollector extends GetxController {
   }
 
   Future<void> _onInfoResponse(Map<String, dynamic> msg) async {
-    debugPrint("onInfoResponse(): $msg");
     final code = _toInt(msg['diag_code']);
 
     final index = diagnostics.indexWhere((e) => e['code'] == code);
-    if (index < 0) return;
+    if (index < 0) {
+      HmiLog.w(_tag, logLine('response', 'unknown code', {'code': code}));
+      return;
+    }
 
     final int? ret = _extractRetCode(msg['ret_code']);
     final int? stat = _extractDiagStatus(msg['status']);
+    final String name = '${diagnostics[index]['name']}';
+    if (ret == _retFail) {
+      HmiLog.e(_tag, logLine('response', 'info failed',
+          {'code': code, 'name': name, 'ret': _retText[ret], 'message': msg['message']}));
+    } else {
+      _logStatus(code, name, stat, msg['message']);
+    }
 
     diagnostics[index] = {
       'name': diagnostics[index]['name'],
@@ -434,6 +507,56 @@ class MwCollector extends GetxController {
     };
 
     diagnostics.refresh();
+
+    if (_awaitingInfo.remove(code) && _awaitingInfo.isEmpty) {
+      _infoResponseTimer?.cancel();
+      _infoResponseTimer = null;
+      _logSummary();
+    }
+  }
+
+  /// 상태가 처음 알려졌거나 바뀐 항목만 남긴다. 처음 본 PASS 는 요약에만 든다.
+  void _logStatus(int code, String name, int? status, Object? message) {
+    final known = _knownStatus.containsKey(code);
+    final prev = _knownStatus[code];
+    _knownStatus[code] = status;
+    if (known && prev == status) return;
+    if (!known && (status == null || status == _statusPass)) return;
+    HmiLog.log(
+      _levelForStatus(status),
+      _tag,
+      logLine('diag', known ? 'status changed' : 'status', {
+        'code': code,
+        'name': name,
+        if (known) 'from': _statusName(prev),
+        known ? 'to' : 'status': _statusName(status),
+        'message': message,
+      }),
+    );
+  }
+
+  /// 한 번의 목록 조회 결과를 한 줄로 — 항목이 많아도 줄 수가 늘지 않는다.
+  void _logSummary() {
+    final counts = <String, int>{};
+    for (final d in diagnostics) {
+      final key = _statusName(d['status'] as int?).toLowerCase();
+      counts[key] = (counts[key] ?? 0) + 1;
+    }
+    HmiLog.i(_tag, logLine('diag', 'summary', {'total': diagnostics.length, ...counts}));
+  }
+
+  /// 목록 응답 뒤 [listResponseTimeout] 안에 상세 응답이 안 온 항목을 알린다.
+  void _onInfoResponsesTimedOut() {
+    _infoResponseTimer = null;
+    if (_awaitingInfo.isEmpty) return;
+    final missing = _awaitingInfo.toList()..sort();
+    _awaitingInfo.clear();
+    HmiLog.w(_tag, logLine('response', 'missing', {
+      'count': missing.length,
+      'after': '${listResponseTimeout.inSeconds}s',
+      'codes': missing.join(','),
+    }));
+    _logSummary();
   }
 
   Future<void> _onNotification(Map<String, dynamic> msg) async {
@@ -457,8 +580,23 @@ class MwCollector extends GetxController {
     );
 
     notificationLogs.insert(0, item);
+    // 알림으로 바뀐 상태를 기억해 둔다 — 다음 Refresh 에서 같은 변화를 또 남기지 않는다.
+    if (stat != null) _knownStatus[code] = stat;
+    HmiLog.log(
+      _levelForStatus(stat),
+      _tag,
+      logLine('notify', 'received', {
+        'code': code,
+        'name': diagName.isEmpty ? null : diagName,
+        'status': statText,
+        'source': item.sourceMessageName.isEmpty ? null : item.sourceMessageName,
+        'message': item.message.isEmpty ? null : item.message,
+        'raw': item.rawData.isEmpty ? null : item.rawData,
+      }),
+    );
     if (_isSecurityNotification(item)) {
       securityData.value = _formatSecurityAlert(item);
+      HmiLog.w(_tag, logLine('security', 'event', {'code': code, 'name': diagName}));
     }
   }
 

@@ -1,0 +1,44 @@
+[Unit]
+# VISS 서버 — 차량 신호를 표준 VISS(VSS 트리) 규격으로 중계한다.
+# 상류·하류가 모두 gRPC:
+#   상류: --grpc-provider-addr 의 VISS 서비스(VISSv3.0.proto)를 구독(Vehicle.*).
+#         CARLA 브릿지가 이 자리에 들어간다. 기본값 127.0.0.1:50052 —
+#         CARLA 가 다른 PC 면 --grpc-provider-addr <PC IP>:50052 로 지정한다.
+#         참조 구현: oss_hmi_app/apps/vehicle_data_app/lib/grpc/grpc_server.dart
+#   하류: :5443 에서 서비스 → pickcare_daemon 이 --viss 로 접속
+#
+# 배포 (오린 실측 2026-09-09):
+#   ./build-viss-server-arm64.sh                       # 바이너리 생성
+#   scp <oasis>/build-viss-aarch64/vehicle_info_manager_app root@<board>:/usr/bin/
+#   scp -r <oasis>/data/obigo_viss_server/core/config/* root@<board>:/opt/viss/config/
+#   scp viss-server.service root@<board>:/etc/systemd/system/
+#   systemctl daemon-reload && systemctl enable --now viss-server
+#
+# 주의: --him / --schema 는 필수다. 없으면 HIM 로드 실패로 std::runtime_error 를
+#       던지며 즉시 죽는다(코어 덤프).
+# 알려진 로그 노이즈: J120 VDC 용 CAN 어댑터가 기본 활성이라 시리얼 장치가 없는
+#       보드에서 "[CANProvider] Cannot open /dev/ttyUSB0" 가 찍힌다. 무해하다.
+Description=VISS Server (vehicle signal broker, VSS tree over gRPC)
+Documentation=https://github.com/obigo-gov/oss_hmi_app
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/viss
+# 상류 신호 프로바이더:
+#   기본값이 127.0.0.1:50052 인데 이 보드는 그 포트를 AGL applaunchd 가 점유한다.
+#   시뮬레이터 신호를 받으려면 아래를 ExecStart 에 추가한다(주소는 환경마다 다르므로 주석):
+#       --grpc-provider-addr <브릿지 호스트>:50052 \
+#   브릿지: apps/tools/viss-bridge/  (검증 절차는 그쪽 README 7절)
+ExecStart=/usr/bin/vehicle_info_manager_app \
+    --him config/viss.him \
+    --schema config/vissv3.0-schema.json \
+    --verbose
+Restart=on-failure
+RestartSec=3
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

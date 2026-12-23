@@ -39,6 +39,18 @@ import '../generated/agl_shell.pbgrpc.dart';
 typedef ProcessRunner = Future<ProcessResult> Function(
     String executable, List<String> arguments);
 
+/// 런처(hmi_launcher)가 docker 로 띄운 하위 컨테이너에 붙이는 라벨.
+/// 런처를 교체·재기동할 때 이 라벨로 하위 컨테이너를 찾아 함께 내린다.
+const String ownerLabel = 'org.obigo.hmi.owner=hmi_launcher';
+
+/// rviz2 컨테이너의 로그 상한 (20MB × 5). 크기는 AppConfig.defaults 의 값과 같게 둔다. 도커 기본값은 무제한이고
+/// 63 보드에는 daemon.json 도 없다. 저장된 사용자 설정(dockerRunArgs)이 옛 값이어도 빠지지
+/// 않게 설정이 아니라 여기서 붙인다. 설정의 --log-opt 는 뒤에 오므로 그쪽이 이긴다.
+const List<String> dockerLogOpts = [
+  '--log-opt', 'max-size=20m',
+  '--log-opt', 'max-file=5',
+];
+
 class Rviz2Controller extends GetxController {
   Rviz2Controller({required this.cfg, ProcessRunner? run})
       : _runner = run ?? Process.run;
@@ -168,6 +180,7 @@ class Rviz2Controller extends GetxController {
     //
     // Full docker run command that will be executed:
     //   docker run -d --name rviz2
+    //     --log-opt max-size=20m --log-opt max-file=5
     //     --net=host --ipc=host
     //     --user 1001:1001 --group-add 44
     //     -v /run/user/1001:/host-xdg
@@ -183,6 +196,11 @@ class Rviz2Controller extends GetxController {
       'run',
       '-d',
       '--name', cfg.containerName,
+      // 런처가 띄운 하위 컨테이너라는 표식. 런처가 k3s 로 교체·재기동될 때 이 라벨로 찾아 함께
+      // 내린다(oss_multisw_framework deploy/k3s/hmi-launcher/scripts/stop-children.sh). 셸이 하위
+      // 클라이언트를 남긴 채 사라지면 agl-compositor 가 SIGSEGV 로 죽는다(63 실측 2026-10-25).
+      '--label', ownerLabel,
+      ...dockerLogOpts,
       ...cfg.dockerRunArgs,
       // 패널 사각형에 띄울 때는 **entrypoint 의 풀화면 롤을 끈다**. 풀화면 롤을 받으면
       // 그 레이어에 고정돼 Float/Scale 이 무시되고 화면 전체를 덮는다(보드 실측).
@@ -283,6 +301,12 @@ class Rviz2Controller extends GetxController {
     // 풀화면 롤이면 DeactivateApp 이 먹지 않는다 → 먼저 롤을 푼다(2026-08-18 실측).
     await _grpcHomebar('SetAppNormal', '{"app_id":"${cfg.rvizAppId}"}');
     await _grpcHomebar('DeactivateApp', '{"app_id":"${cfg.rvizAppId}"}');
+    // ⚠️ 런처를 **반드시 다시 활성화**한다(63 실측 2026-10-28). rviz2 가 이미 내려가 있으면
+    // (홈바로 복귀한 뒤 사이드바에서 다른 앱을 고른 경우) DeactivateApp 이 **직전 앱인 rviz2 를
+    // 도로 올려** 풀화면으로 덮는다 — 홈바는 이미 숨어 있어 돌아올 수단도 없다. 뒤에
+    // ActivateApp(런처)를 붙이면 rviz2 가 보이든 숨어 있든 런처로 끝난다(showHome·homebar 와 같은 끝맺음).
+    await _grpcHomebar('ActivateApp',
+        '{"app_id":"${cfg.homeAppId}","output_name":"${cfg.aglOutput}"}');
     await _hideHomebar();
   }
 

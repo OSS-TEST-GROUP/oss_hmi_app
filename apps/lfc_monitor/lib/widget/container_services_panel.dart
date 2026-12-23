@@ -219,7 +219,7 @@ class _ContainerCard extends StatelessWidget {
               // container init `tail -f /dev/null` doesn't wait() children
               // so the OS discards the exit status). Hide -1 entirely so
               // the column means "exit code we actually observed".
-              if (_visibleExit(info.exitCode) != null) ...[
+              if (visibleExitCode(info.exitCode) != null) ...[
                 _ExitChip(value: info.exitCode!, palette: p),
                 const SizedBox(width: 6),
               ],
@@ -452,7 +452,7 @@ class _ServiceRow extends StatelessWidget {
                   overflow: TextOverflow.ellipsis,
                 ),
               ),
-              if (_visibleExit(info.exitCode) != null) ...[
+              if (visibleExitCode(info.exitCode) != null) ...[
                 _ExitChip(value: info.exitCode!, palette: palette),
                 const SizedBox(width: 6),
               ],
@@ -556,25 +556,6 @@ class _RecoveryDropdown extends StatelessWidget {
   }
 }
 
-// Hide exit codes that carry no operator-actionable signal:
-//   * -1  is the "unknown / not yet started" sentinel adsw_manager stamps
-//         when it can't recover a real exit code (container init
-//         `tail -f /dev/null` doesn't wait() its children, so the OS
-//         discards the status before we can ask).
-//   *  0  on a container card is a cascade — ContainerHealthMonitor::PollLoop
-//         hard-codes exit_code=0 while is_running==true, so a healthy
-//         container always reports 0. Same story propagates to its services
-//         via OnContainerStateChanged. The 0 here is "no incident", not a
-//         confirmed clean exit, so suppressing it leaves the chip column
-//         meaning "non-zero exit actually observed".
-// Net effect: the chip only shows when a non-zero exit code has been
-// reported, matching the operator's mental model of "show me failures".
-int? _visibleExit(int? raw) {
-  if (raw == null) return null;
-  if (raw == -1 || raw == 0) return null;
-  return raw;
-}
-
 class _ExitChip extends StatelessWidget {
   const _ExitChip({required this.value, required this.palette});
 
@@ -583,9 +564,17 @@ class _ExitChip extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    // Only non-zero exit codes reach here (see _visibleExit). Render in
+    // Only non-zero exit codes reach here (see visibleExitCode). Render in
     // accent so the failure stands out from the surrounding text.
     final fg = palette.accent;
+    // 칩은 좁아서 숫자만 — 뜻은 길게 누르거나 마우스를 올리면 툴팁으로 보인다.
+    return Tooltip(
+      message: describeExitCode(value),
+      child: _chip(fg),
+    );
+  }
+
+  Widget _chip(Color fg) {
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
       decoration: BoxDecoration(

@@ -54,9 +54,10 @@ void main() {
     final r = await Process.run('docker',
         ['compose', '-f', _composeFile, 'restart', _coreContainer]);
     if (r.exitCode != 0) {
-      // Best-effort fallback: a plain start in case compose isn't on
-      // PATH from the test runner.
-      await _docker(['start', _coreContainer]);
+      // Fallback when the stack wasn't started from _composeFile. `start`
+      // is a no-op on a running container and lifecycle_mgr does not bring
+      // OtaManager back, so restart the container.
+      await _docker(['restart', _coreContainer]);
     }
   });
 
@@ -88,11 +89,11 @@ void main() {
 
       // ── 2. kill the Manager process inside the core container ───────
       // The lifecycle_mgr config registers ota_mgr's binary as
-      // ./OtaManager (see config_middleware.yaml). pkill is more
-      // tolerant than killall (pkill matches by command-line, killall
-      // only by exact comm).
+      // ./OtaManager (see config_middleware.yaml). Match the exact process
+      // name: `sh -c 'pkill -f OtaManager'` matched its own shell command
+      // line and killed it (exit 137) before reaching the Manager.
       final killed = await _docker(['exec', _coreContainer,
-          'sh', '-c', 'pkill -KILL -f OtaManager || pkill -KILL OtaManager']);
+          'pkill', '-KILL', '-x', 'OtaManager']);
       expect(killed.exitCode == 0 || killed.exitCode == 1, isTrue,
           reason: 'pkill should report 0 (killed) or 1 (already gone), '
                   'got ${killed.exitCode}: ${killed.stderr}');
@@ -103,21 +104,21 @@ void main() {
       final silenceBudget = const Duration(seconds: 1) *
           (_heartbeatIntervalSec * 2 + 5);
       var seenAfterKill = 0;
-      final tap = StreamController<Map<String, dynamic>>();
       // We can't unsubscribe the existing subscriber easily (there's no
       // reference to the callback to remove); instead observe via
       // re-subscribing with a fresh callback that increments the count.
       await hbTopic.subscribe((msg) async {
         seenAfterKill++;
-        tap.add(msg);
       });
       await Future<void>.delayed(silenceBudget);
 
       // ── 4. teardown probes + assertion ───────────────────────────────
-      try { await hbTopic.unsubscribe(); } catch (_) {}
-      try { await ros.close(); } catch (_) {}
+      // roslibdart's close()/unsubscribe() can hang forever — RosKeeper
+      // bounds close() at 2 s for the same reason.
+      const probeTimeout = Duration(seconds: 2);
+      try { await hbTopic.unsubscribe().timeout(probeTimeout); } catch (_) {}
+      try { await ros.close().timeout(probeTimeout); } catch (_) {}
       await subStatus.cancel();
-      await tap.close();
 
       // Heartbeat sub fires again only if Manager came back. After kill
       // and within the silence window, we expect zero further messages.

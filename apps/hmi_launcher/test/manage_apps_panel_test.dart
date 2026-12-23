@@ -14,11 +14,8 @@ import 'package:get/get.dart';
 import 'package:hmi_launcher/domain/app_manifest.dart';
 import 'package:hmi_launcher/domain/app_visibility_store.dart';
 import 'package:hmi_launcher/domain/plugin_registry.dart';
-import 'package:hmi_launcher/launcher_bot/services/launcher_bot_ai_service.dart';
 import 'package:hmi_launcher/main.dart';
 import 'package:hmi_launcher/presentation/panels/manage_apps_panel.dart';
-
-const _testAiService = FallbackLauncherBotAiService();
 
 AppManifest _m(String id, {String name = ''}) => AppManifest(
       id: id,
@@ -222,7 +219,6 @@ void main() {
         visibilityStore: store,
         panelBuilder: (app) =>
             Center(key: Key('stub_${app.id}'), child: Text(app.name)),
-        aiService: _testAiService,
       ));
 
       // Open Manage Apps from the top-bar grid icon button.
@@ -252,7 +248,6 @@ void main() {
         visibilityStore: store,
         panelBuilder: (app) =>
             Center(key: Key('stub_${app.id}'), child: Text(app.name)),
-        aiService: _testAiService,
       ));
 
       // Both sidebar items present before opening manage panel.
@@ -295,7 +290,6 @@ void main() {
         visibilityStore: store,
         panelBuilder: (app) =>
             Center(key: Key('stub_${app.id}'), child: Text(app.name)),
-        aiService: _testAiService,
       ));
 
       // adsw_monitor must not be in the sidebar initially.
@@ -331,7 +325,6 @@ void main() {
         visibilityStore: store,
         panelBuilder: (app) =>
             Center(key: Key('stub_${app.id}'), child: Text(app.name)),
-        aiService: _testAiService,
       ));
 
       expect(find.textContaining('2 apps installed'), findsWidgets);

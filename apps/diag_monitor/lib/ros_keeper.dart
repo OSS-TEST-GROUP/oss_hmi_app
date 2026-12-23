@@ -1,8 +1,11 @@
 import 'dart:async';
-import 'package:flutter/foundation.dart';
 import 'package:roslibdart/roslibdart.dart';
 import '../config/app_config.dart';
 import 'package:get/get.dart';
+import 'package:hmi_log/hmi_log.dart';
+
+/// 이 앱 로그 태그.
+const _tag = 'diag';
 
 typedef RosFactory = Ros Function(String url);
 typedef TopicFactory = Topic Function(Ros ros, String name, String type);
@@ -52,18 +55,10 @@ class RosKeeper {
     );
 
     _statusSub = _ros!.statusStream.listen(
-      (s) async {
-        debugPrint('[ROS] status=$s');
-
-        if (s == Status.connected) {
-          await _onConnected();
-        } else {
-          _restored = false;
-        }
-      },
-      // (s) => debugPrint('[ROS] status=$s'),
-      onError: (e, st) => debugPrint('[ROS] statusStream error: $e'),
-      onDone: () => debugPrint('[ROS] statusStream done'),
+      _onStatus,
+      onError: (Object e, StackTrace st) =>
+          HmiLog.w(_tag, logLine('link', 'status stream error'), error: e),
+      onDone: () => HmiLog.d(_tag, logLine('link', 'status stream done')),
     );
 
     _reconnectPoll?.cancel();
@@ -85,6 +80,21 @@ class RosKeeper {
       await _onConnected();
       try { _statusTopic?.publish({'data': 'running'}); } catch (_) {}
     });
+  }
+
+  /// 상태 스트림 한 건. 연결이 살아 있다가 끊긴 순간만 경고로 남긴다 — 재연결 중에
+  /// connecting/closed 가 반복되는 것은 debug 로 내려 로그 창을 덮지 않게 한다.
+  Future<void> _onStatus(Status s) async {
+    if (s == Status.connected) {
+      await _onConnected();
+      return;
+    }
+    if (_restored) {
+      HmiLog.w(_tag, logLine('link', 'down', {'url': cfg.rosUrl, 'status': s.name}));
+    } else {
+      HmiLog.d(_tag, logLine('link', 'status', {'status': s.name}));
+    }
+    _restored = false;
   }
 
   Future<void> _onConnected() async {
@@ -109,7 +119,7 @@ class RosKeeper {
     } catch (_) {}
 
     _restored = true;
-    debugPrint('[ROS] onConnected: restored topics & DI updated');
+    HmiLog.i(_tag, logLine('link', 'up', {'url': cfg.rosUrl}));
   }
 
   Future<bool> _safeCloseWithResult(Ros r) async {
@@ -117,13 +127,13 @@ class RosKeeper {
       await r.close().timeout(const Duration(seconds: 2));
       return true;
     } catch (e) {
-      debugPrint('[RECON] close timeout/failed: $e');
+      HmiLog.d(_tag, logLine('link', 'close failed', {'error': e}));
       return false;
     }
   }
 
   void _recreateRos() {
-    debugPrint('[RECON] recreate Ros');
+    HmiLog.i(_tag, logLine('link', 'socket recreated', {'reason': 'close failed'}));
 
     _statusSub?.cancel();
     _statusSub = null;
@@ -137,22 +147,14 @@ class RosKeeper {
     );
 
     _statusSub = _ros!.statusStream.listen(
-      (s) async {
-        debugPrint('[ROS] status=$s');
-        if (s == Status.connected) {
-          await _onConnected();
-        } else {
-          _restored = false;
-        }
-      },
-      //(s) => debugPrint('[ROS] status=$s'),
-      onError: (e, st) => debugPrint('[ROS] statusStream error: $e'),
-      onDone: () => debugPrint('[ROS] statusStream done'),
+      _onStatus,
+      onError: (Object e, StackTrace st) =>
+          HmiLog.w(_tag, logLine('link', 'status stream error'), error: e),
+      onDone: () => HmiLog.d(_tag, logLine('link', 'status stream done')),
     );
   }
 
   void _kickReconnect() {
-    debugPrint('[RECON] kick called. stopping=$_stopping reconnecting=$_reconnecting status=${_ros?.status}');
     if (_stopping || _reconnecting) return;
 
     final r0 = _ros;
@@ -162,8 +164,9 @@ class RosKeeper {
 
     unawaited(() async {
       try {
-        debugPrint('[RECON] loop start');
+        HmiLog.i(_tag, logLine('link', 'connecting', {'url': cfg.rosUrl}));
 
+        var attempt = 0;
         var delay = const Duration(seconds: 1);
         const maxDelay = Duration(seconds: 8);
 
@@ -176,11 +179,12 @@ class RosKeeper {
             return;
           }
 
+          attempt++;
           try {
-            debugPrint('[RECON] connect try. status=${r.status}');
+            HmiLog.d(_tag, logLine('link', 'retry', {'attempt': attempt, 'status': r.status.name}));
             r.connect();
           } catch (e) {
-            debugPrint('[RECON] connect threw: $e');
+            HmiLog.w(_tag, logLine('link', 'connect failed', {'attempt': attempt}), error: e);
           }
 
           await Future<void>.delayed(const Duration(seconds: 1));
@@ -189,9 +193,7 @@ class RosKeeper {
             return;
           }
 
-          debugPrint('[RECON] E: before close');
           final ok = await _safeCloseWithResult(r);
-          debugPrint('[RECON] F: after close ok=$ok');
 
           if (!ok) {
             _recreateRos();
@@ -203,7 +205,6 @@ class RosKeeper {
         }
       } finally {
         _reconnecting = false;
-        debugPrint('[RECON] loop end');
       }
     }());
   }

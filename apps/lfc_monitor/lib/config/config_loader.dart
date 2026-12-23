@@ -1,6 +1,8 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:hmi_log/hmi_log.dart';
+
 import 'app_config.dart';
 
 /// Try (in order):
@@ -28,14 +30,14 @@ Future<AppConfig> loadConfig(List<String> args) async {
     if (!await file.exists()) continue;
     try {
       final json = jsonDecode(await file.readAsString()) as Map<String, dynamic>;
-      stdout.writeln('[lfc_monitor] config: $path');
+      HmiLog.i('lfc', 'config: $path');
       return AppConfig.fromJson(json);
     } catch (e) {
-      stderr.writeln('[lfc_monitor] failed to parse $path: $e');
+      HmiLog.w('lfc', 'failed to read config ($path) — trying next candidate', error: e);
     }
   }
 
-  stdout.writeln('[lfc_monitor] config: defaults');
+  HmiLog.i('lfc', 'config: defaults');
   return AppConfig.defaults();
 }
 

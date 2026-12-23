@@ -1,11 +1,9 @@
-// Shell-level widget tests for the launcher (LauncherBotShell — L008 reskin).
+// Shell-level widget tests for the launcher (LauncherShell — L008 reskin).
 //
-// The launcher was reskinned from the old sidebar/promptbar LauncherShell to
-// the chatbot-integrated LauncherBotShell (_AppRail + LauncherBotPanel +
-// home grid). These tests cover the stable, shell-level behaviors of the new
-// shell: registry → home grid rendering, grid-card tap → embedded plugin
-// panel, and home greeting/app-count. Plugin internals live in each plugin's
-// own suite; chat/AI behavior lives in launcher_bot_controller_test.
+// LauncherShell (_AppRail + home grid) is the launcher's only shell.
+// These tests cover the stable, shell-level behaviors: registry → home grid
+// rendering, grid-card tap → embedded plugin panel, and home
+// greeting/app-count. Plugin internals live in each plugin's own suite.
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -15,7 +13,7 @@ import 'package:hmi_launcher/domain/app_manifest.dart';
 import 'package:hmi_launcher/domain/app_visibility_store.dart';
 import 'package:hmi_launcher/domain/plugin_registry.dart';
 import 'package:hmi_launcher/main.dart';
-import 'package:hmi_launcher/presentation/shell/launcher_bot_shell.dart';
+import 'package:hmi_launcher/presentation/shell/launcher_shell.dart';
 
 PluginRegistry _registry(List<AppManifest> apps) {
   return PluginRegistry(
@@ -59,10 +57,6 @@ Future<void> _pumpApp(WidgetTester tester, PluginRegistry registry) async {
     visibilityStore: AppVisibilityStore.inMemory(),
     enableRos: false,
     panelBuilder: _placeholderPanel,
-    // Deterministic launcher-bot probe — avoid a real socket (and its pending
-    // timer) so these home/embed tests stay hermetic. Bot stays hidden.
-    botAvailabilityProbe: ({required String host, required int port}) async =>
-        false,
   ));
   // Let the first post-frame setState (config load / shell init) settle.
   await tester.pump();
@@ -74,7 +68,7 @@ void main() {
     Get.reset();
   });
 
-  testWidgets('renders the bot shell with the home surface from registry',
+  testWidgets('renders the launcher shell with the home surface from registry',
       (tester) async {
     await _wideView(tester);
     await _pumpApp(
@@ -85,7 +79,7 @@ void main() {
       ]),
     );
 
-    expect(find.byType(LauncherBotShell), findsOneWidget);
+    expect(find.byType(LauncherShell), findsOneWidget);
     expect(find.byKey(const Key('launcher_home_panel')), findsOneWidget);
     expect(find.byKey(const Key('launcher_home_grid')), findsOneWidget);
 
@@ -116,7 +110,7 @@ void main() {
     await _wideView(tester);
     await _pumpApp(tester, _registry(const []));
 
-    expect(find.byType(LauncherBotShell), findsOneWidget);
+    expect(find.byType(LauncherShell), findsOneWidget);
     expect(find.byKey(const Key('launcher_home_panel')), findsOneWidget);
     // No plugin cards when the registry is empty.
     expect(find.byKey(const Key('home_cat_card_ota_monitor')), findsNothing);

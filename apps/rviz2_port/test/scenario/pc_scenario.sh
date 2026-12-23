@@ -77,7 +77,7 @@ for i in $(seq 1 "${LOOPS:-9999}"); do
     if [ -n "$up" ]; then
       log=$(docker logs rviz2 2>&1 | grep -aE "^▶|^⚠️")
       [ -z "$ov" ]  && echo "$log" | grep -qa "autoware 오버레이 로드됨" && ov=1
-      [ -z "$ego" ] && echo "$log" | grep -qa "에고 추종으로 전환"      && ego=1
+      [ -z "$ego" ] && echo "$log" | grep -qaE "에고 추종으로 전환|초기 뷰: 지도 전체"      && ego=1
       [ -n "$ov" ] && [ -n "$ego" ] && break
     fi
   done

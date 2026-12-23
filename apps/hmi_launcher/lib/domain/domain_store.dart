@@ -3,6 +3,8 @@ import 'dart:io';
 
 import 'package:flutter/foundation.dart';
 
+import 'workload_mode_store.dart';
+
 /// 도메인 ID 유효 범위 (ROS 2 / Fast-DDS 공통 제약).
 const int kMinDomainId = 0;
 const int kMaxDomainId = 232;
@@ -57,12 +59,14 @@ class DomainStore extends ChangeNotifier {
     required Future<String?> Function() readRaw,
     required Future<void> Function(String content) writeRaw,
     required Future<void> Function(String content) writeEnv,
+    Future<String?> Function()? readEnv,
     this.envFilePath = kDefaultDomainEnvFile,
     int? initialDdsDomain,
     int? initialRosDomain,
   })  : _readRaw = readRaw,
         _writeRaw = writeRaw,
         _writeEnv = writeEnv,
+        _readEnv = readEnv,
         _ddsDomain = _sanitize(initialDdsDomain, kDefaultDdsDomain),
         _rosDomain = _sanitize(initialRosDomain, kDefaultRosDomain);
 
@@ -81,23 +85,35 @@ class DomainStore extends ChangeNotifier {
         await f.parent.create(recursive: true);
         await f.writeAsString(content);
       },
+      // 도메인 파일은 [WorkloadModeStore] 와 같이 쓴다 — 서로의 줄을 지우지 않게 읽고 합친다.
+      readEnv: () async {
+        final f = File(envPath);
+        if (!await f.exists()) return null;
+        return f.readAsString();
+      },
+      // 원자적으로 쓴다(임시 파일 → rename) — oss-domain-apply.path(PathChanged)와 adsw_manager 가
+      // 반쯤 쓴 파일을 읽지 않게.
       writeEnv: (content) async {
         final f = File(envPath);
         await f.parent.create(recursive: true);
-        await f.writeAsString(content);
+        final tmp = File('$envPath.tmp.$pid');
+        await tmp.writeAsString(content, flush: true);
+        await tmp.rename(envPath);
       },
       envFilePath: envPath,
     );
   }
 
   /// 테스트용 — 파일 I/O 없이 메모리에만 보관한다.
-  factory DomainStore.inMemory({int? initialDdsDomain, int? initialRosDomain}) {
+  factory DomainStore.inMemory(
+      {int? initialDdsDomain, int? initialRosDomain, String? initialEnvContent}) {
     String? stored;
-    String? env;
+    String? env = initialEnvContent;
     return DomainStore(
       readRaw: () async => stored,
       writeRaw: (content) async => stored = content,
       writeEnv: (content) async => env = content,
+      readEnv: () async => env,
       initialDdsDomain: initialDdsDomain,
       initialRosDomain: initialRosDomain,
     )..debugEnvSnapshot = () => env;
@@ -106,6 +122,7 @@ class DomainStore extends ChangeNotifier {
   final Future<String?> Function() _readRaw;
   final Future<void> Function(String content) _writeRaw;
   final Future<void> Function(String content) _writeEnv;
+  final Future<String?> Function()? _readEnv;
 
   /// MMF 가 기동 시 읽는 도메인 파일 경로 (UI 표시용).
   final String envFilePath;
@@ -190,7 +207,9 @@ class DomainStore extends ChangeNotifier {
       // 설정 파일 저장 실패 — 이번 세션 값은 유지한다.
     }
     try {
-      await _writeEnv(_renderEnv());
+      // 같은 파일의 워크로드 모드(Settings "Workload Mode")는 그대로 둔다
+      final current = _readEnv == null ? null : await _readEnv();
+      await _writeEnv(_renderEnv(WorkloadModeStore.parse(current)));
       _lastEnvWriteOk = true;
       _lastEnvError = null;
     } catch (e) {
@@ -202,12 +221,15 @@ class DomainStore extends ChangeNotifier {
   }
 
   /// 도메인 파일 본문. compose `--env-file` 과 같은 `KEY=VALUE` 형식이어야 한다.
-  String _renderEnv() =>
-      '# hmi_launcher Settings 가 관리하는 MMF 도메인 (두 평면).\n'
-      '# 변경은 각 서비스 재기동 시 반영된다 (도메인은 시작 시에만 읽힘).\n'
+  /// [workloadMode] 가 있으면 모드 줄을 이어 쓴다 — domain_agent 의 RenderDomainEnv 와 같은 형식.
+  String _renderEnv(String? workloadMode) =>
+      '# hmi_launcher Settings 가 관리하는 MMF 도메인 (두 평면) + 워크로드 실행 모드.\n'
+      '# 도메인 변경은 각 서비스 재기동 시 반영된다 (도메인은 시작 시에만 읽힘).\n'
       '#\n'
-      '# $kDdsDomainEnvKey  : 순수 Fast-DDS 버스 — ota/lifecycle/diagnostics/adsw.\n'
-      '# $kRosDomainEnvKey  : ROS2(rmw) — rviz2/Autoware/rosbridge.\n'
+      '# $kDdsDomainEnvKey     : 순수 Fast-DDS 버스 — ota/lifecycle/diagnostics/adsw.\n'
+      '# $kRosDomainEnvKey     : ROS2(rmw) — rviz2/Autoware/rosbridge.\n'
+      '# $kWorkloadModeEnvKey : k3s | docker — adsw_manager 가 매 주기 읽는다(재생성 없음).\n'
       '$kDdsDomainEnvKey=$_ddsDomain\n'
-      '$kRosDomainEnvKey=$_rosDomain\n';
+      '$kRosDomainEnvKey=$_rosDomain\n'
+      '${workloadMode == null ? '' : '$kWorkloadModeEnvKey=$workloadMode\n'}';
 }

@@ -194,7 +194,8 @@ class OtaManagerMock(Node):
             app.settings = req.app_settings
         resp = SetAppUpdateSettingsResponse()
         resp.id = req.id
-        resp.app_name = req.app_name
+        # SetAppUpdateSettingsResponse has no app_name (OtamActorServiceMsg.idl:
+        # id + ret_code only) — setting it raised AttributeError and killed the mock.
         resp.ret_code = 1 if app else 2
         self._set_settings_pub.publish(resp)
 

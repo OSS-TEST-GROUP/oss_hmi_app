@@ -43,8 +43,9 @@ void main() {
     (tester) async {
       // ── ac5: vehicle_info_manager_app process must be running ──
       final pgrep = await Process.run(
+          // binary is /oss/bin/vehicle_info_manager (was ..._app)
           'docker', ['exec', _coreContainer, 'pgrep', '-f',
-                     'vehicle_info_manager_app']);
+                     'vehicle_info_manager']);
       expect(pgrep.exitCode, 0,
           reason: 'vehicle_info_manager_app must be alive in '
                   '$_coreContainer (lifecycle_mgr should auto-start it)');

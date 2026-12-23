@@ -4,7 +4,7 @@ import 'package:ota_monitor/controller/client_service_controller.dart';
 import 'package:ota_monitor/theme/app_palette.dart';
 
 /// F021 — Client tab. Three cards:
-///   1. New Client Registration (card_client_register)
+///   1. New Client Registration (card_client_register) — 기본 숨김(showRegistration)
 ///        SetOtaClientRegistration → client_id 표시
 ///   2. Manager Status (card_client_manager_status)
 ///        NotifyOtaManagerReady 수신 / heartbeat seq+ts
@@ -13,9 +13,18 @@ import 'package:ota_monitor/theme/app_palette.dart';
 ///
 /// All widget keys follow F020 widget-keys.md §6.
 class ClientPage extends StatefulWidget {
-  const ClientPage({super.key, required this.controller});
+  const ClientPage({
+    super.key,
+    required this.controller,
+    this.showRegistration = false,
+  });
 
   final ClientServiceController controller;
+
+  /// New Client Registration 카드를 보일지. 운영 화면에서는 숨긴다(2026-12-15) —
+  /// 실제 OTA 클라이언트(ros2/agl_ota_client)는 스스로 등록하고, 여기서 수동 등록하면
+  /// 매니저 App List 에 가짜 클라이언트·앱(app_a, app_b)이 생긴다. 시험·디버깅 때만 켠다.
+  final bool showRegistration;
 
   @override
   State<ClientPage> createState() => _ClientPageState();
@@ -63,8 +72,10 @@ class _ClientPageState extends State<ClientPage> {
       padding: const EdgeInsets.all(16),
       child: Column(
         children: [
-          _buildRegistrationCard(c),
-          const SizedBox(height: 16),
+          if (widget.showRegistration) ...[
+            _buildRegistrationCard(c),
+            const SizedBox(height: 16),
+          ],
           _buildManagerStatusCard(c),
           const SizedBox(height: 16),
           _buildAppStatusCard(c),

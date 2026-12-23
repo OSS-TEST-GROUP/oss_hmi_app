@@ -4,8 +4,8 @@
 > PC(x86_64) 또는 AGL 보드(arm64, 예: Orin AGX)에 설치·실행하는 전 과정.
 > 2026-07 실보드(172.16.10.162) 검증 절차 기준.
 > 단계별 세부·QEMU 테스트는 [apps/docker/docs/DOCKER_GUIDE.md](../apps/docker/docs/DOCKER_GUIDE.md),
-> 보드 기본 런처 등록은 [apps/docker/docs/board-default-launcher-setup.md](../apps/docker/docs/board-default-launcher-setup.md),
-> 재부팅 자동시작은 [board-autostart-guide.md](board-autostart-guide.md) 참조.
+> 보드 기본 런처 등록은 [board/default-launcher-setup.md](board/default-launcher-setup.md),
+> 재부팅 자동시작은 [board/autostart-guide.md](board/autostart-guide.md) 참조.
 
 ---
 
@@ -99,7 +99,7 @@ docker run -d --name hmi_launcher --net=host --privileged \
   -v /usr/share/egl/egl_external_platform.d:/usr/share/egl/egl_external_platform.d:ro \
   -v /root/oss/hmi_launcher_config.json:/etc/hmi_launcher/config.json:ro \
   -e LD_LIBRARY_PATH=/opt/nv-gl -e HOME=/tmp -e XDG_RUNTIME_DIR=/run \
-  -e WAYLAND_DISPLAY=wayland-0 -e LAUNCHER_BOT_ENABLED=0 \
+  -e WAYLAND_DISPLAY=wayland-0 \
   oss-hmi-launcher:$VER --window-type BG
 ```
 > ⚠️ **`--window-type BG` 필수**: 컴포지터가 `activate-by-default=false` 라 NORMAL

@@ -26,6 +26,9 @@ void main() {
     Get.testMode = true;
     Get.reset();
     mockRos = MockRos();
+    // 연결 판정(refreshConnection)이 status·statusStream 을 읽는다 — 정상 연결로 둔다.
+    when(() => mockRos.status).thenReturn(Status.connected);
+    when(() => mockRos.statusStream).thenAnswer((_) => const Stream<Status>.empty());
     // ⚠ 이 두 맵은 **지역 변수로 캡처**해야 한다.
     //
     // topicFactory 가 바깥 `handlers`/`published` 변수를 그대로 캡처하면, 다음
@@ -176,5 +179,29 @@ void main() {
 
     // 최소 한 개 이상의 publish 가 발생했다.
     expect(published.values.expand((e) => e).isNotEmpty, isTrue);
+  });
+
+  group('Start/Stop 재전송 — 런처 재시작 직후 첫 요청이 사라지는 경우', () {
+    test('처리 중(pending)이 3초 넘게 풀리지 않으면 같은 Stop 을 다시 보낸다', () async {
+      await waitForBind();
+      collector.stopContainer('autoware-control');
+      expect(published[LifecycleTopics.ctrlStopContainerReq]?.length, 1);
+      await Future<void>.delayed(const Duration(milliseconds: 3300));
+      expect(published[LifecycleTopics.ctrlStopContainerReq]?.length, 2);
+      expect(published[LifecycleTopics.ctrlStopContainerReq]!.last,
+          {'container_list': ['autoware-control']});
+    });
+
+    test('상태가 반영돼 pending 이 풀리면 다시 보내지 않는다', () async {
+      await waitForBind();
+      collector.stopContainer('autoware-control');
+      await handlers[LifecycleTopics.notifyContainerState]!({
+        'container_list': ['autoware-control'],
+        'container_state_list': [1], // CONTAINER_STOPPED
+        'exit_code_list': [0],
+      });
+      await Future<void>.delayed(const Duration(milliseconds: 3300));
+      expect(published[LifecycleTopics.ctrlStopContainerReq]?.length, 1);
+    });
   });
 }

@@ -1,7 +1,6 @@
 import 'package:adsw_monitor/config/app_config.dart';
 import 'package:adsw_monitor/main.dart';
 import 'package:adsw_monitor/ros_keeper.dart';
-import 'package:adsw_monitor/view/log_overlay.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:roslibdart/roslibdart.dart';
@@ -40,7 +39,6 @@ class FakeAdswViewPage extends StatelessWidget {
 void main() {
   setUp(() {
     Get.reset();
-    Get.put(LogController());
   });
 
   // 바인딩 초기화
@@ -82,7 +80,7 @@ void main() {
     expect(fab, findsOneWidget);
     await tester.tap(fab);
     await tester.pumpAndSettle();
-    expect(find.text('Debug Log'), findsOneWidget);
+    expect(find.byKey(const Key('hmi_log_sheet')), findsOneWidget);
   });
 
   testWidgets('AdswMonitorApp build returns ValueListenableBuilder', (tester) async {

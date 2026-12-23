@@ -88,7 +88,7 @@ while true; do
     [ -z "$up" ] && [ "$(b81 'docker ps --format "{{.Names}}" | grep -c "^rviz2$"')" = "1" ] && up=$(( $(date +%s) - t0 ))
     if [ -n "$up" ]; then
       log=$(b81 'docker logs rviz2 2>&1 | grep -aE "^▶|^⚠️"')
-      [ -z "$ego" ] && echo "$log" | grep -qa "에고 추종으로 전환"    && ego=$(( $(date +%s) - t0 ))
+      [ -z "$ego" ] && echo "$log" | grep -qaE "에고 추종으로 전환|초기 뷰: 지도 전체"    && ego=$(( $(date +%s) - t0 ))
       [ -z "$hbm" ] && echo "$log" | grep -qa "homebar 표시 시도 1/3" && hbm=$(( $(date +%s) - t0 ))
       [ -n "$ego" ] && [ -n "$hbm" ] && break
     fi

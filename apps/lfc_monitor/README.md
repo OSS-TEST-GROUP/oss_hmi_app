@@ -9,7 +9,7 @@ HMI (rosbridge 경유). 런처 카드 "Lifecycle Monitor"(🔄). 단독 실행 �
 - 상세 사용법: [USAGE.md](USAGE.md)
 
 ## Standalone 빌드
-> `apps/` 에서 실행. 상세·멀티아치·registry: [docker/docs/DOCKER_GUIDE.md](docker/docs/DOCKER_GUIDE.md)
+> `apps/` 에서 실행. 상세·멀티아치·registry: [docker/docs/DOCKER_GUIDE.md](../docker/docs/DOCKER_GUIDE.md)
 
 ```bash
 # x86_64 (dev)
@@ -27,7 +27,7 @@ docker buildx build --platform linux/arm64 -f docker/dockerfile/Dockerfile.arm64
 # x86_64 로컬 (NVIDIA GPU 환경: --runtime=nvidia --gpus all)
 docker compose -f docker/compose/docker-compose.yml up lfc_monitor
 ```
-- 보드(AGL) 배포/자동시작: [../../docs/build-install-run-guide.md](../../docs/build-install-run-guide.md), [../../docs/board-autostart-guide.md](../../docs/board-autostart-guide.md)
+- 보드(AGL) 배포/자동시작: [../../docs/build-install-run-guide.md](../../docs/build-install-run-guide.md), [../../docs/board/autostart-guide.md](../../docs/board/autostart-guide.md)
 - QEMU arm64 헤드리스 테스트(VNC): DOCKER_GUIDE §3-2 (`lfc_monitor_arm64_test`)
 
 ## 설정 (config.json)
@@ -36,4 +36,4 @@ docker compose -f docker/compose/docker-compose.yml up lfc_monitor
 - 런타임 편집(앱바 Settings): rosbridge URL·Theme·Service Mode
 
 ## 문서
-- 사용법: [USAGE.md](USAGE.md) · 빌드/배포 상세: [docker/docs/DOCKER_GUIDE.md](docker/docs/DOCKER_GUIDE.md)
+- 사용법: [USAGE.md](USAGE.md) · 빌드/배포 상세: [docker/docs/DOCKER_GUIDE.md](../docker/docs/DOCKER_GUIDE.md)

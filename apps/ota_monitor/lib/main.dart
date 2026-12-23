@@ -7,19 +7,71 @@ import 'package:roslibdart/roslibdart.dart';
 
 import 'package:ota_monitor/config/config_loader.dart';
 import 'package:ota_monitor/config/app_config.dart';
-import 'package:ota_monitor/logging/app_log.dart';
+import 'package:hmi_log/hmi_log.dart';
 import 'package:ota_monitor/ros/ros_keeper.dart';
 import 'package:ota_monitor/controller/client_service_controller.dart';
+import 'package:ota_monitor/controller/ota_server_config_controller.dart';
 import 'package:ota_monitor/controller/ota_collector.dart';
 import 'package:ota_monitor/controller/settings_controller.dart';
 
 import 'package:ota_monitor/view/ota_view_page.dart';
 import 'package:ota_monitor/view/settings_page.dart';
-import 'package:ota_monitor/view/log_overlay.dart';
 import 'package:ota_monitor/theme/app_palette.dart';
 
 // L009: Export view widget for launcher embedding
 export 'view/ota_view_page.dart' show OtaViewPage;
+
+
+/// Returns the shared [OtaServerConfigController], creating and registering it
+/// when a live [Ros] exists but no controller does yet.
+///
+/// The controller's lifetime is deliberately **not** tied to the OTA Monitor
+/// panel. In embedded mode the launcher's Settings owns the OTA server
+/// endpoint, and the panel may never be opened (it shipped hidden by default
+/// until v0.3.0, and users can still hide it in Manage Apps), so requiring it
+/// to have been opened once left that Settings section silently dead on a
+/// freshly flashed board (보드 172.16.10.63 실측 2026-10-21).
+///
+/// Returns null while no Ros is registered — rosbridge is down or still
+/// connecting, and there is nothing to publish through yet.
+Future<OtaServerConfigController?> ensureOtaServerConfigController() async {
+  if (!Get.isRegistered<Ros>()) return null;
+  final ros = Get.find<Ros>();
+
+  if (Get.isRegistered<OtaServerConfigController>()) {
+    final existing = Get.find<OtaServerConfigController>();
+    if (identical(existing.ros, ros)) return existing;
+    // A rosUrl change recreates Ros; a controller still bound to the old
+    // instance would publish into a closed socket.
+    await Get.delete<OtaServerConfigController>(force: true);
+  }
+
+  final controller = OtaServerConfigController(ros: ros);
+  await controller.setup();
+  Get.put<OtaServerConfigController>(controller, permanent: true);
+  return controller;
+}
+
+/// Launcher hook: inject the OTA(ArgoCD) endpoint and/or API token into the
+/// Manager. When ota_monitor is embedded its own Settings gear is hidden, so
+/// the launcher's Settings screen drives this instead.
+///
+/// Pass an empty string to leave a field unchanged (the usual case is a token
+/// rotation with no url change). Returns false when rosbridge isn't connected
+/// yet — the caller can surface a "connect to the Manager first" hint — or
+/// when the Manager rejected the values.
+Future<bool> applyOtaServerConfig({String url = '', String token = ''}) async {
+  final controller = await ensureOtaServerConfigController();
+  if (controller == null) return false;
+  return controller.apply(url: url, token: token);
+}
+
+/// Result text of the most recent [applyOtaServerConfig], or null if none has
+/// run. Lets the launcher show the Manager's verdict without duplicating it.
+String? get otaServerConfigLastMessage =>
+    Get.isRegistered<OtaServerConfigController>()
+        ? Get.find<OtaServerConfigController>().lastMessage
+        : null;
 
 late AppConfig appConfig;
 String? startupConfigWarning;
@@ -42,7 +94,7 @@ class RosKeeperHolder extends ChangeNotifier {
 late RosKeeperHolder rosKeeperHolder;
 
 void main(List<String> args) {
-  runWithLogCapture(() async {
+  runWithHmiLog(tag: 'ota', fileDir: kIsWeb ? null : '/tmp/ota_monitor_logs', () async {
     appConfig = await loadConfig(args);
     startupConfigWarning = lastConfigLoadWarning;
     paletteNotifier.value = Palette.fromName(appConfig.theme);
@@ -144,6 +196,7 @@ class _OtaMonitorHomePageState extends State<OtaMonitorHomePage> {
   /// the left-panel Client section can render registration / manager
   /// status / app status without waiting for user interaction.
   ClientServiceController? _clientController;
+  OtaServerConfigController? _serverConfigController;
 
   @override
   void initState() {
@@ -212,11 +265,19 @@ class _OtaMonitorHomePageState extends State<OtaMonitorHomePage> {
     if (!Get.isRegistered<Ros>()) return;
     _clientController = ClientServiceController(ros: Get.find<Ros>());
     _clientController!.setup();
+    // The OTA server config controller is shared with the launcher's Settings
+    // and outlives this panel, so reuse the registered instance rather than
+    // creating a second one — two controllers would advertise the same topic
+    // pair and both answer the same response.
+    ensureOtaServerConfigController().then((controller) {
+      if (!mounted) return;
+      setState(() => _serverConfigController = controller);
+    });
     if (mounted) setState(() {});
   }
 
   void quitApp() {
-    appLog('[OTA] Quit button pressed');
+    HmiLog.i('ota', 'OTA Quit button pressed');
     if (!kIsWeb && !Platform.isAndroid && !Platform.isIOS) {
       exit(0);
     }
@@ -278,15 +339,20 @@ class _OtaMonitorHomePageState extends State<OtaMonitorHomePage> {
                     },
                   ),
                   const SizedBox(width: 12),
-                  TextButton.icon(
-                    key: const Key('btn_settings'),
-                    icon: const Icon(Icons.settings, size: 20),
-                    label: const Text('Settings'),
-                    style: TextButton.styleFrom(
-                      foregroundColor: p.textSecondary,
+                  // Embedded in hmi_launcher: the launcher's own Settings
+                  // screen owns rosbridge URL / theme / OTA server, so hide
+                  // this gear to avoid a second, conflicting settings surface
+                  // (mirrors lfc_monitor). Standalone keeps it.
+                  if (!widget.embedded)
+                    TextButton.icon(
+                      key: const Key('btn_settings'),
+                      icon: const Icon(Icons.settings, size: 20),
+                      label: const Text('Settings'),
+                      style: TextButton.styleFrom(
+                        foregroundColor: p.textSecondary,
+                      ),
+                      onPressed: () => _showSettingsDialog(context),
                     ),
-                    onPressed: () => _showSettingsDialog(context),
-                  ),
                 ],
               );
             },
@@ -351,6 +417,7 @@ class _OtaMonitorHomePageState extends State<OtaMonitorHomePage> {
                   controller: _settingsController,
                   currentUrlProvider: () =>
                       widget.keeperHolder.current.cfg.rosUrl.toString(),
+                  serverConfigController: _serverConfigController,
                   embedded: widget.embedded,
                 ),
               ),

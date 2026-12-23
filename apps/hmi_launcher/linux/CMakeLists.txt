@@ -57,76 +57,6 @@ pkg_check_modules(GTK REQUIRED IMPORTED_TARGET gtk+-3.0)
 # Application build; see runner/CMakeLists.txt.
 add_subdirectory("runner")
 
-set(OBIGO_OASIS_CANDIDATE_DIRS
-  "${CMAKE_SOURCE_DIR}/../third_party/obigo-oasis"
-  "${CMAKE_SOURCE_DIR}/../../oss_launcher_bot/third_party/obigo-oasis"
-)
-set(OBIGO_OASIS_DIR "")
-foreach(candidate ${OBIGO_OASIS_CANDIDATE_DIRS})
-  if(EXISTS "${candidate}/include" AND EXISTS "${candidate}/lib")
-    set(OBIGO_OASIS_DIR "${candidate}")
-    break()
-  endif()
-endforeach()
-
-# F015: chatbot_bridge (내장 LLM FFI) 는 F015 에서 Dart 측 FFI 가 제거됐다.
-# Dart 코드(gemma_chatbot_service.dart)에서 dart:ffi / chatbot_bridge 의존이 삭제됐으므로
-# chatbot_bridge.so 는 빌드되더라도 로드·호출되지 않는다.
-# SDK 가 없으면 아래 if() 블록 전체가 건너뛰어져 chatbot_bridge 가 빌드 대상에서 제외된다.
-# 새 AI 백엔드: Agent.Submit gRPC (agent_submit_ai_service.dart, ADR-014 결정 2).
-set(CHATBOT_BRIDGE_ENABLED FALSE)
-if(NOT "${OBIGO_OASIS_DIR}" STREQUAL "")
-  set(OBIGO_OASIS_INCLUDE_DIR "${OBIGO_OASIS_DIR}/include")
-  set(OBIGO_OASIS_LIB_DIR "${OBIGO_OASIS_DIR}/lib")
-  set(OBIGO_SERVICE_LLM_LIB "${OBIGO_OASIS_LIB_DIR}/libservice_llm.so")
-  set(OBIGO_ENGINE_SLLM_LIB "${OBIGO_OASIS_LIB_DIR}/libengine_sllm.so")
-
-  if(EXISTS "${OBIGO_OASIS_INCLUDE_DIR}/llm_provider.hpp" AND
-     EXISTS "${OBIGO_OASIS_INCLUDE_DIR}/llm_provider_llamacpp.hpp" AND
-     EXISTS "${OBIGO_OASIS_INCLUDE_DIR}/multimodal_types.hpp" AND
-     EXISTS "${OBIGO_SERVICE_LLM_LIB}" AND
-     EXISTS "${OBIGO_ENGINE_SLLM_LIB}")
-    add_library(chatbot_bridge SHARED
-      "${CMAKE_SOURCE_DIR}/../native/chatbot_bridge.cpp"
-    )
-
-    APPLY_STANDARD_SETTINGS(chatbot_bridge)
-    target_compile_features(chatbot_bridge PRIVATE cxx_std_17)
-
-    target_include_directories(chatbot_bridge SYSTEM PRIVATE
-      "${OBIGO_OASIS_INCLUDE_DIR}"
-    )
-
-    target_compile_options(chatbot_bridge PRIVATE
-      -Wno-error=unused-variable
-    )
-
-    target_link_options(chatbot_bridge PRIVATE
-      "LINKER:--no-as-needed"
-    )
-
-    target_link_libraries(chatbot_bridge PRIVATE
-      "${OBIGO_ENGINE_SLLM_LIB}"
-      "${OBIGO_SERVICE_LLM_LIB}"
-    )
-
-    set_target_properties(chatbot_bridge
-      PROPERTIES
-      BUILD_RPATH "$ORIGIN"
-      INSTALL_RPATH "$ORIGIN"
-    )
-
-    set(CHATBOT_BRIDGE_ENABLED TRUE)
-  endif()
-endif()
-
-if(NOT CHATBOT_BRIDGE_ENABLED)
-  message(WARNING
-    "chatbot_bridge is disabled. Add Obigo Oasis headers and libraries under "
-    "apps/hmi_launcher/third_party/obigo-oasis or keep apps/oss_launcher_bot/"
-    "third_party/obigo-oasis available to enable Gemma.")
-endif()
-
 # Run the Flutter tool portions of the build. This must not be removed.
 add_dependencies(${BINARY_NAME} flutter_assemble)
 
@@ -175,35 +105,6 @@ foreach(bundled_library ${PLUGIN_BUNDLED_LIBRARIES})
     DESTINATION "${INSTALL_BUNDLE_LIB_DIR}"
     COMPONENT Runtime)
 endforeach(bundled_library)
-
-if(CHATBOT_BRIDGE_ENABLED)
-  install(TARGETS chatbot_bridge
-    LIBRARY DESTINATION "${INSTALL_BUNDLE_LIB_DIR}"
-    COMPONENT Runtime)
-  install(DIRECTORY "${OBIGO_OASIS_LIB_DIR}/"
-    DESTINATION "${INSTALL_BUNDLE_LIB_DIR}"
-    COMPONENT Runtime
-    FILES_MATCHING PATTERN "*.so*")
-  install(CODE "
-    if(EXISTS \"${INSTALL_BUNDLE_LIB_DIR}/libonnxruntime.so\")
-      execute_process(
-        COMMAND \"${CMAKE_COMMAND}\" -E create_symlink
-          libonnxruntime.so
-          \"${INSTALL_BUNDLE_LIB_DIR}/libonnxruntime.so.1\"
-      )
-    endif()
-    " COMPONENT Runtime)
-endif()
-
-if(EXISTS "${CMAKE_SOURCE_DIR}/../models")
-  install(DIRECTORY "${CMAKE_SOURCE_DIR}/../models"
-    DESTINATION "${INSTALL_BUNDLE_DATA_DIR}"
-    COMPONENT Runtime)
-elseif(EXISTS "${CMAKE_SOURCE_DIR}/../../oss_launcher_bot/models")
-  install(DIRECTORY "${CMAKE_SOURCE_DIR}/../../oss_launcher_bot/models"
-    DESTINATION "${INSTALL_BUNDLE_DATA_DIR}"
-    COMPONENT Runtime)
-endif()
 
 # Copy the native assets provided by the build.dart from all packages.
 # OPTIONAL: install_code_assets 타겟이 캐시로 건너뛰어진 경우 디렉토리가 없을 수 있음 (Flutter known bug)

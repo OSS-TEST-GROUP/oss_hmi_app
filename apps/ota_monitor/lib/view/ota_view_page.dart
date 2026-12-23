@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:get/get.dart';
 import 'package:ota_monitor/controller/client_service_controller.dart';
 import 'package:ota_monitor/controller/ota_collector.dart';
+import 'package:ota_monitor/data/ota_data.dart';
 import 'package:ota_monitor/theme/app_palette.dart';
 import 'package:ota_monitor/view/client_page.dart';
 import 'package:ota_monitor/view/widgets/actor_card.dart';
@@ -25,7 +26,7 @@ class OtaViewPage extends StatefulWidget {
 
   /// Wired up by OtaMonitorHomePage once Ros is available so the bottom
   /// half of the left panel can render the Client section
-  /// (New Client Registration / Manager Status / App Update Status). When
+  /// (Manager Status / App Update Status; New Client Registration is hidden). When
   /// null, the bottom half shows a "Ros connecting…" placeholder.
   final ClientServiceController? clientController;
 
@@ -62,6 +63,14 @@ class _OtaViewPageState extends State<OtaViewPage> {
     );
   }
 
+  /// 연결이 끊겼으면 [what] 을 보내지 않았다고 알리고 false. 예전에는 끊긴 상태에서도
+  /// "삭제 요청됨" 이 떠서 성공한 것처럼 보였다.
+  bool _ensureConnected(String what) {
+    if (_otaCollector.isReady) return true;
+    _showErrorSnack('$what 을(를) 보내지 못했습니다 — ROS 연결이 끊겨 있습니다.');
+    return false;
+  }
+
   void _startConnect() {
     if (Get.isRegistered<OtaCollector>()) {
       _otaCollector = Get.find<OtaCollector>();
@@ -78,6 +87,7 @@ class _OtaViewPageState extends State<OtaViewPage> {
   }
 
   Future<void> _onRefreshAppList() async {
+    if (!_ensureConnected('앱 목록 새로고침')) return;
     final beforeGen = _otaCollector.appListGeneration.value;
     _otaCollector.requestAppList();
     await Future<void>.delayed(const Duration(seconds: 5));
@@ -231,6 +241,7 @@ class _OtaViewPageState extends State<OtaViewPage> {
       ),
     );
     if (ok == true) {
+      if (!_ensureConnected('$label 삭제')) return;
       _otaCollector.deleteClient(clientId);
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
@@ -277,6 +288,9 @@ class _OtaViewPageState extends State<OtaViewPage> {
                         'app_settings (JSON)',
                         keyName: 'field_actor_set_settings_value',
                         multiline: true,
+                        hintText: kAppSettingsExample,
+                        helperText: kAppSettingsHelp,
+                        isRequired: true,
                       ),
                     ],
                     sendKey: 'btn_actor_set_settings',

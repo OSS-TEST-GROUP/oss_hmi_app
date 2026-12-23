@@ -1,5 +1,7 @@
 import 'dart:convert';
 import 'dart:io';
+
+import 'package:hmi_log/hmi_log.dart';
 import 'app_config.dart';
 
 typedef ConfigFileFinder = Future<File?> Function(List<String> args);
@@ -12,7 +14,7 @@ Future<AppConfig> loadConfig(
   final file = await (finder ?? _findConfigFile)(args);
 
   if (file == null) {
-    stderr.writeln('[config] no config file found; using defaults');
+    HmiLog.i('diag', logLine('config', 'defaults', {'reason': 'no config file'}));
     return AppConfig.defaults();
   }
 
@@ -20,10 +22,11 @@ Future<AppConfig> loadConfig(
     final txt = await file.readAsString();
     final map = json.decode(txt) as Map<String, dynamic>;
     final cfg = AppConfig.fromJson(map);
-    stdout.writeln('[config] loaded: ${file.path} (ros=${cfg.rosUrl})');
+    HmiLog.i('diag', logLine('config', 'loaded', {'path': file.path, 'ros': cfg.rosUrl}));
     return cfg;
   } catch (e) {
-    stderr.writeln('[config] failed to parse ${file.path}: $e (use defaults)');
+    HmiLog.w('diag', logLine('config', 'defaults', {'reason': 'read failed', 'path': file.path}),
+        error: e);
     return AppConfig.defaults();
   }
 }

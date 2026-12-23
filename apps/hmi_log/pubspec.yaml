@@ -1,0 +1,16 @@
+name: hmi_log
+description: "HMI 앱 공통 로그 — 한 형식(시각·수준·태그)으로 콘솔·화면 로그 창·파일에 같이 남긴다."
+publish_to: 'none'
+version: 1.0.0
+
+environment:
+  sdk: ^3.5.2
+
+dependencies:
+  flutter:
+    sdk: flutter
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^4.0.0

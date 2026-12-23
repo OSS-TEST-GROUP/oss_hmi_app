@@ -308,6 +308,71 @@ class ContainerInfo {
   DateTime? lastChangedAt;
 }
 
+// Hide exit codes that carry no operator-actionable signal:
+//   * -1  is the "unknown / not yet started" sentinel adsw_manager stamps
+//         when it can't recover a real exit code (container init
+//         `tail -f /dev/null` doesn't wait() its children, so the OS
+//         discards the status before we can ask).
+//   *  0  on a container card is a cascade — ContainerHealthMonitor::PollLoop
+//         hard-codes exit_code=0 while is_running==true, so a healthy
+//         container always reports 0. Same story propagates to its services
+//         via OnContainerStateChanged. The 0 here is "no incident", not a
+//         confirmed clean exit, so suppressing it leaves the chip column
+//         meaning "non-zero exit actually observed".
+// Net effect: the chip (and Events details) only show when a non-zero exit code has been
+// reported, matching the operator's mental model of "show me failures".
+int? visibleExitCode(int? raw) {
+  if (raw == null) return null;
+  if (raw == -1 || raw == 0) return null;
+  return raw;
+}
+
+/// 종료 코드의 뜻 — 셸·docker 관례를 따른다. 128+N 은 신호 N 으로 끝난 것.
+///
+/// 컨테이너 안 프로그램이 정한 코드(예: 3, 42)는 그 프로그램만 알므로 일반 오류로만 말한다.
+String exitCodeMeaning(int code) {
+  const signals = {
+    1: 'SIGHUP — hangup',
+    2: 'SIGINT — interrupted (Ctrl+C)',
+    3: 'SIGQUIT — quit',
+    4: 'SIGILL — illegal instruction',
+    6: 'SIGABRT — aborted (abort/assert)',
+    7: 'SIGBUS — bus error',
+    8: 'SIGFPE — arithmetic error',
+    9: 'SIGKILL — killed (OOM, or docker stop timeout)',
+    11: 'SIGSEGV — segmentation fault',
+    13: 'SIGPIPE — broken pipe',
+    14: 'SIGALRM — alarm',
+    15: 'SIGTERM — terminated (docker stop / shutdown)',
+  };
+  switch (code) {
+    case 0:
+      return 'success';
+    case 1:
+      return 'general error';
+    case 2:
+      return 'misuse of shell command / invalid argument';
+    case 125:
+      return 'docker run failed (daemon / container setup error)';
+    case 126:
+      return 'command cannot execute (permission / not executable)';
+    case 127:
+      return 'command not found';
+    case 255:
+      return 'exit(-1) or exit status out of range';
+  }
+  if (code > 128 && code < 160) {
+    final sig = code - 128;
+    return 'killed by signal $sig${signals.containsKey(sig) ? ' (${signals[sig]})' : ''}';
+  }
+  if (code < 0) return 'abnormal / unknown';
+  return 'application-defined error';
+}
+
+/// 상세·로그·툴팁에 쓰는 표기 — `137: killed by signal 9 (SIGKILL — …)`.
+String describeExitCode(int code) => '$code: ${exitCodeMeaning(code)}';
+
+/// Events 창 한 줄. [summary] 가 접힌 줄, [source]·[details] 가 펼친 상세다.
 class LifecycleEvent {
   LifecycleEvent({
     required this.timestamp,
@@ -316,14 +381,103 @@ class LifecycleEvent {
     required this.to,
     this.kind = LifecycleEventKind.stateChange,
     this.detail,
+    this.source = EventSource.notified,
+    this.details = const {},
   });
 
   final DateTime timestamp;
+
+  /// 대상 이름. 컨테이너 이벤트([isContainerTarget])면 컨테이너 이름이다.
   final String serviceName;
   final ServiceState from;
   final ServiceState to;
   final LifecycleEventKind kind;
+
+  /// 접힌 줄에 붙는 짧은 결과/변화 문구 (예: `SUCCESS`, `RUNNING → STOPPED`).
   final String? detail;
+
+  /// 이 이벤트를 어디서 알게 됐는지 — 화면이 먼저 바꾼 예측인지 MMF 가 확정한 것인지 가른다.
+  final EventSource source;
+
+  /// 펼친 상세에 한 줄씩 보이는 항목(이름 → 값). 넣은 순서대로 보인다.
+  final Map<String, String> details;
+
+  /// 대상이 컨테이너인 이벤트인지.
+  bool get isContainerTarget =>
+      kind == LifecycleEventKind.containerStateChange ||
+      kind == LifecycleEventKind.ctrlStartContainerResponse ||
+      kind == LifecycleEventKind.ctrlStopContainerResponse;
+
+  /// 명령이 실패했거나 보내지 못한 이벤트인지 — 점·로그 수준을 경고로 바꾼다.
+  bool get isFailure =>
+      source == EventSource.blocked ||
+      (detail?.startsWith('FAILED') ?? false) ||
+      (detail?.startsWith('BLOCKED') ?? false);
+
+  /// 접힌 한 줄 문구. 종류별로 짧은 라벨을 쓴다(좁은 화면에서도 훑어볼 수 있게).
+  String get summary {
+    final d = detail ?? '';
+    switch (kind) {
+      case LifecycleEventKind.stateChange:
+        return '$serviceName: ${from.label} → ${to.label}';
+      case LifecycleEventKind.containerStateChange:
+        return 'container $serviceName: $d';
+      case LifecycleEventKind.startResponse:
+        return 'start svc  $d';
+      case LifecycleEventKind.stopResponse:
+        return 'stop svc  $d';
+      case LifecycleEventKind.setModeResponse:
+        return 'set mode  $d';
+      case LifecycleEventKind.updateList:
+        return 'update list  $d';
+      // ctrl 응답의 대상 이름은 collector 가 자기 요청과 짝지어 채운다 (CtrlResponse 엔 없음).
+      case LifecycleEventKind.ctrlStartServiceResponse:
+        return 'ctrl start svc  $serviceName  $d';
+      case LifecycleEventKind.ctrlStopServiceResponse:
+        return 'ctrl stop svc  $serviceName  $d';
+      case LifecycleEventKind.ctrlSetServiceModeResponse:
+        return 'ctrl set mode  $serviceName  $d';
+      case LifecycleEventKind.ctrlStartContainerResponse:
+        return 'ctrl start ctr  $serviceName  $d';
+      case LifecycleEventKind.ctrlStopContainerResponse:
+        return 'ctrl stop ctr  $serviceName  $d';
+      case LifecycleEventKind.ctrlSetRecoveryPolicyResponse:
+        return 'ctrl set recovery  $serviceName  $d';
+    }
+  }
+
+  /// 로그 한 줄 — 요약 + 출처 + 상세를 `k=v` 로 이어 붙인다.
+  String toLogLine() {
+    final buf = StringBuffer('event: $summary [${source.label}]');
+    details.forEach((k, v) => buf.write(' $k=$v'));
+    return buf.toString();
+  }
+}
+
+/// 이벤트를 알게 된 경로.
+enum EventSource {
+  /// 버튼을 누른 순간 화면이 먼저 바꾼 상태 — MMF 확인 전 예측.
+  requested('request (before MMF confirms)', 'req'),
+
+  /// MMF 의 즉시 알림(NotifyServiceState / NotifyContainerState).
+  notified('MMF notify', 'notify'),
+
+  /// MMF 가 주기적으로 보내는 보고(LifecycleDiagReport, UpdateServiceListResponse)에서 발견.
+  reported('MMF periodic report', 'report'),
+
+  /// 우리가 보낸 ctrl 명령에 대한 응답.
+  responded('ctrl response', 'resp'),
+
+  /// 이 모니터가 보내지 않고 막은 명령(연결 끊김, 컨테이너 미실행 등).
+  blocked('not sent (blocked locally)', 'blocked');
+
+  const EventSource(this.label, this.tag);
+
+  /// 펼친 상세에 보이는 설명.
+  final String label;
+
+  /// 접힌 줄 앞에 붙는 짧은 표시.
+  final String tag;
 }
 
 enum LifecycleEventKind {

@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:hmi_log/hmi_log.dart';
 
 class SubscriptionRegistry {
   final Map<String, bool> _active = {};           // subId -> isActive
@@ -14,7 +15,7 @@ class SubscriptionRegistry {
     _client[subId] = client;
     _path[subId] = pathPattern;
     _recount();
-    debugPrint('!!!!---- $subId가 추가됨!!');
+    HmiLog.d('vehicle', 'subscription added: $subId');
   }
 
   void cancel(String subId) {                     // unsubscribe 시 비활성화
@@ -22,7 +23,7 @@ class SubscriptionRegistry {
       _active[subId] = false;
       _recount();
     }
-    debugPrint('!!!!---- unsubscribe 들어왔나봐 비활성화로 만듦');
+    HmiLog.d('vehicle', 'unsubscribe received — marked inactive');
   }
 
   void remove(String subId) {                     // 스트림 종료 시 완전 제거
@@ -31,7 +32,7 @@ class SubscriptionRegistry {
     _client.remove(subId);
     _path.remove(subId);
     _recount();
-    debugPrint('!!!!---- stream이 종료되어 완전 제거됨: $subId');
+    HmiLog.d('vehicle', 'stream closed — subscription removed: $subId');
   }
 
   bool isActive(String subId) => _active[subId] == true;

@@ -109,6 +109,13 @@ packages:
       url: "https://pub.dev"
     source: hosted
     version: "4.7.3"
+  hmi_log:
+    dependency: "direct main"
+    description:
+      path: "../hmi_log"
+      relative: true
+    source: path
+    version: "1.0.0"
   integration_test:
     dependency: "direct dev"
     description: flutter

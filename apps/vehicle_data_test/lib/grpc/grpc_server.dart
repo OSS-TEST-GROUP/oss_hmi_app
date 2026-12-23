@@ -28,7 +28,7 @@ class VissService extends VISSServiceBase {
         'client=$clientLabel '
         'path=${request.path} reqId=${request.requestId} ts=${_now()}');
 
-    debugPrint('!!!!---- request 옴!! requestId: ${request.requestId}');
+    debugPrint('subscribe request received: requestId=${request.requestId}');
 
     GrpcServer.instance.subs
         .add(subId, client: clientLabel, pathPattern: pattern);
@@ -110,7 +110,7 @@ class VissService extends VISSServiceBase {
   @override
   Future<GetResponseMessage> getRequest(
       ServiceCall call, GetRequestMessage request) async {
-    // debugPrint('!!!!---- getrequest 옴!!\n');
+    // debugPrint('get request received');
     // final resp = GetResponseMessage()
     //   ..status = ResponseStatus.SUCCESS
     //   ..ts = _now();
@@ -123,7 +123,7 @@ class VissService extends VISSServiceBase {
 
     // return resp;
     debugPrint(
-        '!!!!---- getrequest 옴!! path=${request.path} reqId=${request.requestId}');
+        'get request received: path=${request.path} reqId=${request.requestId}');
 
     final resp = GetResponseMessage()
       ..status = ResponseStatus.SUCCESS
@@ -170,7 +170,7 @@ class VissService extends VISSServiceBase {
   @override
   Future<SetResponseMessage> setRequest(
       ServiceCall call, SetRequestMessage request) async {
-    debugPrint('!!!!---- setrequest 옴!!\n');
+    debugPrint('set request received');
     final resp = SetResponseMessage()
       ..status = ResponseStatus.SUCCESS // 단순 성공만 반환
       ..ts = _now();
@@ -184,7 +184,7 @@ class VissService extends VISSServiceBase {
   @override
   Future<UnsubscribeResponseMessage> unsubscribeRequest(
       ServiceCall call, UnsubscribeRequestMessage request) async {
-    debugPrint('!!!!---- ubsubscribe request 옴!!\n');
+    debugPrint('unsubscribe request received');
     GrpcServer.instance.subs.cancel(request.subscriptionId);
 
     final resp = UnsubscribeResponseMessage()

@@ -5,6 +5,39 @@
 기본 통합 테스트는 Dart 내부의 `MockOtaManager`(WebSocket 서버)로만 돌아가며 DDS
 구간은 검증하지 않는다.
 
+## 0. 바로 돌리기 — ext-ros2 이미지로 mock 스택 (2026-10-30 검증)
+
+ROS 워크스페이스를 따로 빌드하지 않아도 된다. ext-ros2(amd64) 이미지에 rosbridge 와
+`otamanager/msg` 가 모두 들어 있다(`/opt/ros/humble/share/mmf_interfaces/setup.bash`).
+§4 의 compose 프로필은 rosbridge 가 `ros:humble-ros-base` 라 otamanager 타입을 못 읽는다
+(OtaCollector 가 advertise 를 못 해 Send 버튼이 영영 비활성).
+
+```bash
+cd apps/ota_monitor
+# localhost 전용 + 다른 도메인 — 같은 망의 보드 DDS 와 섞이지 않게
+docker run -d --rm --name ota-itest-mock --network host \
+  -e ROS_DOMAIN_ID=77 -e ROS_LOCALHOST_ONLY=1 \
+  -v $PWD/integration_test:/mock:ro --entrypoint bash \
+  registry.obigo.com/oss/oss-mmf-ext-ros2:develop-20260806-9f1c33d-amd64 -c '
+    source /opt/ros/humble/setup.bash
+    source /opt/ros/humble/share/mmf_interfaces/setup.bash
+    ros2 launch rosbridge_server rosbridge_websocket_launch.xml address:=127.0.0.1 port:=9090 &
+    python3 /mock/ota_manager_mock.py --add-app demo_app &   # actor 테스트 기본 앱
+    wait'
+
+# actor 테스트 4개 (F012~F015) — app 은 config/config.json 의 ws://localhost:9090 에 붙는다
+for t in actor_get_settings actor_set_settings actor_get_state actor_set_update; do
+  xvfb-run -a -s "-screen 0 1920x1200x24" flutter test integration_test/${t}_test.dart -d linux
+done
+
+docker stop ota-itest-mock
+```
+
+- mock 에는 heartbeat 가 없다 — `connectivity_test` 는 실제 OTA Manager(보드)에
+  `--dart-define=ROSBRIDGE_WS_URL=ws://<보드>:9090` 으로 돌린다(읽기 전용).
+- actor Set 테스트(SetAppUpdateSettings·SetAppUpdate)는 **보드에 돌리지 않는다** — 실제
+  설정이 바뀌거나 업데이트(ArgoCD sync)가 일어날 수 있다.
+
 ---
 
 ## 1. 왜 별도 mock이 필요한가
