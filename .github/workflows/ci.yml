@@ -1,22 +1,46 @@
 name: HMI CI
 
 # 정적분석(flutter analyze) · 단위테스트(flutter test test/) · 통합테스트(integration_test)
-# 를 GitHub Actions 로 수행한다. 대상: apps/ 하위 Flutter 앱 4종.
-# (oss_launcher_bot 은 저장소에서 제거되어 매트릭스에서도 뺐다 — 남아 있으면
-#  apps/oss_launcher_bot 이 없어 해당 job 이 실패한다.)
+# 를 GitHub Actions 로 수행한다. 대상: apps/ 하위 Flutter 앱.
+# analyze: adsw/diag/lfc/ota/hmi_launcher/rviz2_panel/vehicle_data_app (7종)
+#          + 공통 패키지 hmi_log.
+# unit:    analyze 와 같은 7종 + hmi_log.
+#          rviz2_panel 은 앱 로직만 단위테스트한다 — 실제 rviz2 컨테이너(docker)는 대상이
+#          아니므로 테스트는 fake ProcessRunner 로만 docker 를 흉내낸다.
+# integration: rviz2_panel·vehicle_data_app 제외(integration_test 없음 — docker/gRPC 는 통합 레인).
+#   ※ vehicle_data_test 는 **미사용 앱**이라 analyze/unit 매트릭스에 넣지 않는다
+#     (테스트·린트가 방치된 상태 그대로 둔다). lock 정합성만 아래 lock job 이 본다.
 #
+# - lock                : **전 앱** pubspec.lock 이 이 Flutter 로 풀리는지 확인.
+#                         매트릭스 목록을 쓰지 않고 apps/*/pubspec.yaml 을 훑는다.
 # - analyze / unit-test : public runner 에서 완전 실행.
+#                         unit-test 는 라인+브랜치 커버리지를 측정하고
+#                         HTML 리포트를 artifact(coverage-<app>)로 올린다.
+# - analyze-report      : 앱별 정적분석 결과를 모아 리포트로 만든다.
+#                         artifact(analyze-all) 하나로 전 앱 이슈를 다 본다.
+# - coverage-report     : 앱별 리포트를 모아 통합 리포트 + 랜딩 페이지를 만든다.
+#                         artifact(coverage-all) 하나만 받으면 전 앱을 다 본다.
+# - metrics-trend       : 커밋별 지표 추이(꺾은선). 히스토리는 ci-metrics 브랜치의
+#                         history.json 에 쌓고 develop 머지 때만 적재한다.
 # - integration         : Linux 번들 빌드(통합 진입점 compile/link 검증).
-#                         rosbridge 가 필요한 connectivity E2E(lfc/adsw/hmi)는
+#                         rosbridge 가 필요한 connectivity E2E(lfc/adsw/diag/hmi)는
 #                         라이브 MMF 통합스택이 있어야 하므로 self-hosted 러너용
 #                         workflow_dispatch 입력으로 분리(아래 run-ros-e2e).
 
+# paths 에 .github/scripts/** 를 포함한다 — 리포트 생성 로직이 그쪽에 있어서,
+# 스크립트만 고친 커밋이 CI 를 돌지 않으면 검증 없이 머지된다(실제로 겪었다).
+#
+# push 는 develop 만 본다. 이전에 branches: ['**'] 이어서 PR 을 열어두고 커밋을
+# 밀면 push 와 pull_request 가 각각 run 을 만들어 **같은 커밋을 두 번** 검사했다
+# (23 job × 2 = 46). feature 브랜치는 pull_request 트리거가 담당하고, develop
+# push(머지 커밋)는 머지 결과물 검증으로 남긴다.
+#   ※ PR 없이 브랜치만 올려서 CI 를 보고 싶으면 workflow_dispatch 로 돌린다.
 on:
   push:
-    branches: ['**']
-    paths: ['apps/**', '.github/workflows/ci.yml']
+    branches: [develop]
+    paths: ['apps/**', '.github/workflows/ci.yml', '.github/scripts/**']
   pull_request:
-    paths: ['apps/**', '.github/workflows/ci.yml']
+    paths: ['apps/**', '.github/workflows/ci.yml', '.github/scripts/**']
   workflow_dispatch:
     inputs:
       run-ros-e2e:
@@ -24,21 +48,88 @@ on:
         type: boolean
         default: false
 
+# 같은 ref 의 낡은 run 은 취소한다. PR 에 연속으로 커밋을 밀면 이전 run 이 그대로
+# 살아 있어 job 이 쌓였다(23 job 이 push 마다 누적). 단, develop 은 취소하지 않는다
+# — 머지 커밋마다 결과가 남아야 하고, metrics-trend job 이 그 커밋의 지표를
+# ci-metrics 브랜치에 적재하기 때문이다(취소되면 그 점이 빠진다).
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 env:
-  # 보드(arm64/AGL) 배포 빌더(docker/Dockerfile.build.arm64)와 동일 버전으로 핀.
+  # 보드(arm64/AGL) 배포 빌더(docker/dockerfile/Dockerfile.build.arm64 의
+  # ARG FLUTTER_VERSION=3.32.5)·보드 런타임(/usr/share/flutter/3.32.5)·빌더 이미지
+  # (oss-hmi-builder:x86-flutter3.32.5)와 **동일 버전으로 핀**한다.
   # channel: stable 만 두면 floating(최신 stable)이라 보드와 어긋나 CI 전용
-  # lint/deprecation 실패가 발생함 → 보드 배포 버전에 고정한다.
+  # lint/deprecation 실패가 발생함 → 보드 배포 버전(3.32.5)에 고정한다.
   FLUTTER_CHANNEL: stable
-  FLUTTER_VERSION: 3.41.8
+  FLUTTER_VERSION: 3.32.5
 
 jobs:
+  # pubspec.lock 이 이 Flutter(3.32.5)로 풀리는지 **전 앱** 확인한다.
+  #
+  # 왜 별도 job 인가 — 아래 analyze/unit-test 는 매트릭스 목록을 손으로 관리한다.
+  # 그래서 vehicle_data_app / vehicle_data_test 는 추가된 뒤로 CI 를 한 번도 타지
+  # 않았고, lock 이 어긋난 걸 배포 빌드(build-entrypoint.sh 의 --enforce-lockfile)에
+  # 가서야 알았다 — 원인과 먼 자리에서 터진다. 이 job 은 목록을 쓰지 않고
+  # apps/*/pubspec.yaml 을 **훑어서** 대상을 정하므로, 새 앱이 들어와도 잊히지 않는다.
+  #
+  # CI 러너는 내부 레지스트리(빌더 이미지)에 닿지 않으므로 flutter-action 을 쓴다.
+  # 위 FLUTTER_VERSION 핀이 빌더와 같은 3.32.5 라서 판정이 일치한다.
+  # 고치는 방법은 실패 메시지에 있다 (apps/docker/script/pub-get.sh).
+  lock:
+    name: pubspec.lock 정합성 (전 앱)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: ${{ env.FLUTTER_CHANNEL }}
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          cache: true
+      - name: 전 앱 --enforce-lockfile
+        run: |
+          fail=0
+          for pubspec in apps/*/pubspec.yaml; do
+            app="$(basename "$(dirname "$pubspec")")"
+            if [ ! -f "apps/$app/pubspec.lock" ]; then
+              echo "::error file=$pubspec::$app — pubspec.lock 이 커밋되지 않았습니다"
+              fail=1; continue
+            fi
+            # hmi_launcher 등은 sibling 앱을 path 의존성으로 참조 → 전체 체크아웃 전제.
+            if (cd "apps/$app" && flutter pub get --enforce-lockfile) >/tmp/$app.log 2>&1; then
+              echo "✓ $app"
+            else
+              echo "✗ $app"
+              sed 's/^/    /' /tmp/$app.log | tail -15
+              echo "::error file=apps/$app/pubspec.lock::$app — pubspec.lock 이 Flutter ${{ env.FLUTTER_VERSION }} 로 풀리지 않습니다"
+              fail=1
+            fi
+          done
+          if [ "$fail" != 0 ]; then
+            # heredoc 을 쓰지 않는다 — YAML 블록 스칼라 안에서는 본문 들여쓰기가
+            # 블록보다 얕아지면 블록이 끊겨 워크플로 파싱이 깨진다(겪었다).
+            {
+              echo
+              echo "pubspec.lock 을 빌더 툴체인 기준으로 다시 만드세요."
+              echo "호스트 Flutter 나 'dart pub get' 으로 만든 lock 은 Flutter SDK 핀"
+              echo "(analyzer / meta / test_api 등)을 보지 않아 어긋납니다."
+              echo
+              echo "  apps/docker/script/pub-get.sh <APP>     # 빌더 이미지 안에서 재생성"
+              echo "  apps/docker/script/pub-get.sh --check   # 밀기 전 로컬 사전 확인"
+              echo
+              echo "그 결과 pubspec.lock 을 커밋하세요."
+            } >&2
+            exit 1
+          fi
+
   analyze:
     name: 정적분석 (${{ matrix.app }})
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
-        app: [adsw_monitor, lfc_monitor, ota_monitor, hmi_launcher]
+        app: [adsw_monitor, diag_monitor, lfc_monitor, ota_monitor, hmi_launcher, rviz2_panel, vehicle_data_app, hmi_log]
     steps:
       - uses: actions/checkout@v4
       - uses: subosito/flutter-action@v2
@@ -47,12 +138,63 @@ jobs:
           flutter-version: ${{ env.FLUTTER_VERSION }}
           cache: true
       # hmi_launcher 는 ../ota_monitor 등 sibling 경로 의존 → 전체 체크아웃으로 해결됨.
+      #
+      # --enforce-lockfile: 예전엔 그냥 `flutter pub get` 이라, lock 이 어긋나 있으면
+      # pub 이 **조용히 다시 풀어** CI 를 통과시켰다. 즉 CI 가 검사한 의존성 버전이
+      # 커밋된 lock(=배포 빌드가 쓰는 버전)과 다를 수 있었다. 이제 lock 그대로만 쓴다.
+      # 아래 세 job 의 pub get 도 같은 이유로 enforce 한다.
       - name: pub get
         working-directory: apps/${{ matrix.app }}
-        run: flutter pub get
+        run: flutter pub get --enforce-lockfile
+      # --write 로 결과를 파일에도 남긴다(콘솔과 동일 내용, 형식:
+      # "[severity] 메시지 (절대경로:줄:칸)"). 이슈가 있으면 exit code 가 0 이
+      # 아니므로 continue-on-error 로 받고, artifact 업로드 후 아래 게이트
+      # 단계에서 다시 실패시킨다 — 실패할 때야말로 리포트가 필요하다.
       - name: flutter analyze
+        id: analyze
+        continue-on-error: true
         working-directory: apps/${{ matrix.app }}
-        run: flutter analyze
+        run: flutter analyze --write=analyze.txt
+
+      - name: 정적분석 결과 업로드
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: analyze-${{ matrix.app }}
+          path: apps/${{ matrix.app }}/analyze.txt
+          retention-days: 14
+          if-no-files-found: warn
+
+      # 게이트 복원 — error/warning 이 있으면 job 을 실패시킨다.
+      - name: 정적분석 게이트
+        if: steps.analyze.outcome == 'failure'
+        run: |
+          echo "::error::flutter analyze 실패 — 위 로그 또는 artifact(analyze-${{ matrix.app }}) 참고"
+          exit 1
+
+  # 앱별 정적분석 결과를 모아 리포트 하나로 만든다. 압축을 받아 index.html 을
+  # 열면 앱별 error/warning/info 집계와 이슈 목록(파일별)이 다 있다.
+  analyze-report:
+    name: 정적분석 통합 리포트
+    needs: analyze
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: 앱별 정적분석 결과 내려받기
+        uses: actions/download-artifact@v4
+        with:
+          pattern: analyze-*
+          path: an
+      - name: 통합 리포트 생성
+        run: .github/scripts/build_analyze_report.py an analyze-report
+      - name: 통합 리포트 업로드
+        uses: actions/upload-artifact@v4
+        with:
+          name: analyze-all
+          path: analyze-report
+          retention-days: 14
+          if-no-files-found: warn
 
   unit-test:
     name: 단위테스트 (${{ matrix.app }})
@@ -60,7 +202,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        app: [adsw_monitor, lfc_monitor, ota_monitor, hmi_launcher]
+        app: [adsw_monitor, diag_monitor, lfc_monitor, ota_monitor, hmi_launcher, rviz2_panel, vehicle_data_app, hmi_log]
     steps:
       - uses: actions/checkout@v4
       - uses: subosito/flutter-action@v2
@@ -70,10 +212,232 @@ jobs:
           cache: true
       - name: pub get
         working-directory: apps/${{ matrix.app }}
-        run: flutter pub get
-      - name: flutter test (unit, test/)
+        run: flutter pub get --enforce-lockfile
+      # 주의(분모 범위 2가지):
+      #  1) `flutter test --coverage` 는 테스트가 한 번도 import 하지 않은 파일을
+      #     리포트에서 통째로 누락시킨다. 즉 이 비율은 "테스트가 로드한 파일"
+      #     기준이며, 테스트가 전혀 없는 파일은 분모에 없다(예: lfc_monitor 는
+      #     lib/ 12개 중 5개만 집계 → 86.9%; lib/ 전수 로드 시 30.2%).
+      #     기존 QA 수치와의 연속성을 위해 이 기준을 유지한다. 전수 분모가
+      #     필요하면 lib/ 전체를 import 하는 helper 테스트로 재측정하면 된다.
+      #  2) 자동생성 코드는 아래 리포트 단계에서 분모에서 제외한다.
+      - name: flutter test (unit, test/) + 커버리지
         working-directory: apps/${{ matrix.app }}
-        run: flutter test test/ --reporter expanded
+        run: flutter test test/ --coverage --branch-coverage --reporter expanded
+
+      # 테스트가 실패해도 커버리지는 남긴다(어디가 비었는지 보는 게 목적).
+      # cancelled() 는 제외 — always() 대신 success()||failure() 를 쓴다.
+      #
+      # lcov 는 apt 대신 1.16 을 받아 쓴다. ubuntu-latest(24.04) 의 apt 버전은
+      # 2.0 인데, flutter 가 만든 커버리지 파일의 브랜치 데이터를 리포트에
+      # 반영하지 못한다 — BRDA 는 br_coverage=1 상태에서 정상 파싱되는데도
+      # 집계 단계에서 사라져 "branches: no data found" 가 되고, HTML 헤더의
+      # Branches 가 "- 0 0" 으로 나온다. 1.x 는 같은 파일로 정상 렌더한다.
+      # make install 없이 tarball 의 스크립트를 직접 쓴다(1.x genhtml 은 자립형).
+      - name: lcov 1.16 준비 (genhtml)
+        if: success() || failure()
+        run: |
+          curl -fsSL \
+            https://github.com/linux-test-project/lcov/releases/download/v1.16/lcov-1.16.tar.gz \
+            -o /tmp/lcov.tar.gz
+          echo "987031ad5528c8a746d4b52b380bc1bffe412de1f2b9c2ba5224995668e3240b  /tmp/lcov.tar.gz" \
+            | sha256sum -c -
+          tar -xzf /tmp/lcov.tar.gz -C /tmp
+          perl /tmp/lcov-1.16/bin/genhtml --version
+
+      - name: 커버리지 리포트 생성 (HTML + 요약)
+        if: success() || failure()
+        working-directory: apps/${{ matrix.app }}
+        run: |
+          if [ ! -f coverage/lcov.info ]; then
+            echo "::warning::coverage/lcov.info 가 없다 — 커버리지 산출 전에 테스트가 중단된 것으로 보인다"
+            exit 0
+          fi
+          # 자동생성 코드(protobuf/gRPC)는 커버리지 대상이 아니다. 분모를 지배해
+          # 수치를 왜곡한다 — hmi_launcher 는 lib/generated/ 11개 파일 1104줄이
+          # 커버리지 0.3% 로 들어가 라인 51.6%/브랜치 36.1% 로 눌렸고, 제외하면
+          # 70.8%/69.5% 다. rviz2_panel 도 4개 파일이 있다.
+          # lcov --remove 대신 awk 로 거르는 이유: lcov 2.x 는 매칭되는 파일이
+          # 없는 패턴을 오류로 취급해, 생성 코드가 없는 앱(5/7)에서 실패한다.
+          # 동시에 BRF/BRH(파일별 브랜치 요약)를 만들어 넣는다. flutter 는 BRDA
+          # (분기별 데이터)만 내보내고 요약 레코드를 쓰지 않는데, 러너의
+          # lcov 2.0 genhtml 은 BRF/BRH 가 없으면 "branches: no data found" 로
+          # 처리해 리포트의 Branches 가 "- 0 0" 이 된다(lcov 1.x 는 BRDA 에서
+          # 스스로 집계해 이 문제가 로컬에서는 드러나지 않는다).
+          awk '
+            /^SF:/ {
+              p = substr($0, 4)
+              keep = (p !~ /(^|\/)generated\//) && (p !~ /\.pb[a-z]*\.dart$/) &&
+                     (p !~ /\.(g|freezed|mocks)\.dart$/)
+              rec = $0 "\n"; brf = 0; brh = 0; next
+            }
+            /^BRDA:/ {
+              if (keep) {
+                rec = rec $0 "\n"; brf++
+                split(substr($0, 6), a, ",")
+                if (a[4] != "-" && a[4] != "0") brh++
+              }
+              next
+            }
+            /^BRF:/ || /^BRH:/ { next }
+            /^end_of_record$/ {
+              if (keep) {
+                if (brf > 0) rec = rec "BRF:" brf "\n" "BRH:" brh "\n"
+                printf "%send_of_record\n", rec
+              }
+              rec = ""; keep = 0; next
+            }
+            { if (keep) rec = rec $0 "\n" }
+          ' coverage/lcov.info > coverage/lcov.info.tmp
+          mv coverage/lcov.info.tmp coverage/lcov.info
+
+          perl /tmp/lcov-1.16/bin/genhtml coverage/lcov.info -o coverage/html \
+            --branch-coverage --legend --title "${{ matrix.app }} (생성 코드 제외)"
+          # 요약은 lcov CLI 대신 lcov.info 를 직접 집계한다. lcov 1.x/2.x 사이에
+          # --rc 옵션명이 바뀌어(lcov_branch_coverage → branch_coverage) 러너
+          # 이미지 갱신에 취약하고, flutter 는 BRF/BRH 요약 없이 BRDA 만 내보내
+          # 단순 합산으로는 브랜치 수치가 나오지 않기 때문이다.
+          {
+            echo "### 커버리지 — ${{ matrix.app }} (자동생성 코드 제외)"
+            echo '```'
+            awk -F: '
+              /^LF:/    { lf += $2 }
+              /^LH:/    { lh += $2 }
+              /^BRDA:/  { brf++; split($2, a, ","); if (a[4] != "-" && a[4] != "0") brh++ }
+              END {
+                printf "lines....: %.1f%% (%d of %d)\n", (lf ? lh*100/lf : 0), lh, lf
+                printf "branches.: %.1f%% (%d of %d)\n", (brf ? brh*100/brf : 0), brh, brf
+              }' coverage/lcov.info
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      # 매트릭스별로 이름을 다르게 준다 — upload-artifact@v4 는 v3 와 달리 같은
+      # run 안의 동명 업로드를 병합하지 않고 409 로 실패시킨다.
+      - name: 커버리지 리포트 업로드
+        if: success() || failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: coverage-${{ matrix.app }}
+          path: apps/${{ matrix.app }}/coverage
+          retention-days: 14
+          if-no-files-found: warn
+
+  # 앱별 커버리지 artifact 를 모아 하나의 묶음으로 만든다. 압축 하나를 받아
+  # index.html 을 열면 앱별 수치와 각 리포트 링크, 전체 통합 리포트가 다 있다.
+  # 통합 리포트는 SF 경로에 apps/<app>/ 을 붙여 합친다 — 앱마다 경로가 lib/...
+  # 로 같아서 그대로 합치면 서로 덮어쓴다. 그래서 checkout 도 필요하다
+  # (genhtml 이 소스를 읽어 라인별 주석을 렌더한다).
+  coverage-report:
+    name: 커버리지 통합 리포트
+    needs: unit-test
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: 앱별 커버리지 내려받기
+        uses: actions/download-artifact@v4
+        with:
+          pattern: coverage-*
+          path: cov
+      # unit-test job 과 같은 이유로 apt(2.0) 대신 1.16 을 쓴다 — 아래 참고.
+      - name: lcov 1.16 준비 (genhtml)
+        run: |
+          curl -fsSL \
+            https://github.com/linux-test-project/lcov/releases/download/v1.16/lcov-1.16.tar.gz \
+            -o /tmp/lcov.tar.gz
+          echo "987031ad5528c8a746d4b52b380bc1bffe412de1f2b9c2ba5224995668e3240b  /tmp/lcov.tar.gz" \
+            | sha256sum -c -
+          tar -xzf /tmp/lcov.tar.gz -C /tmp
+      - name: 통합 리포트 생성
+        run: |
+          .github/scripts/build-coverage-report.sh \
+            cov coverage-report /tmp/lcov-1.16/bin/genhtml
+      - name: 통합 리포트 업로드
+        uses: actions/upload-artifact@v4
+        with:
+          name: coverage-all
+          path: coverage-report
+          retention-days: 14
+          if-no-files-found: warn
+
+  # 커밋별 지표 추이(젠킨스 Warnings NG 의 trend graph 대응). GitHub Actions 는
+  # run 간 히스토리를 보관하지 않으므로 ci-metrics 고립 브랜치의 history.json 이
+  # 유일한 저장소다. develop 에 머지될 때만 적재하고(feature 브랜치의 중간
+  # 커밋으로 추이가 지저분해지는 것을 막는다), 리포트는 어느 브랜치에서든
+  # 히스토리 + 현재 실행을 합쳐 그린다.
+  metrics-trend:
+    name: CI 지표 추이
+    needs: [analyze-report, coverage-report]
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write   # develop 에서 ci-metrics 브랜치에 적재하기 위함
+    steps:
+      - uses: actions/checkout@v4
+      - name: 정적분석 리포트 내려받기
+        uses: actions/download-artifact@v4
+        with:
+          name: analyze-all
+          path: an-all
+      - name: 커버리지 리포트 내려받기
+        uses: actions/download-artifact@v4
+        with:
+          name: coverage-all
+          path: cov-all
+
+      - name: 히스토리 가져오기 (ci-metrics)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          url="https://x-access-token:${GH_TOKEN}@github.com/${{ github.repository }}.git"
+          if git clone --depth=1 --branch ci-metrics --quiet "$url" .metrics 2>/dev/null; then
+            echo "기존 히스토리를 받았다"
+          else
+            echo "ci-metrics 브랜치가 없다 — 새로 만든다"
+            mkdir -p .metrics
+            git -C .metrics init -q
+            git -C .metrics remote add origin "$url"
+            git -C .metrics checkout -q --orphan ci-metrics
+          fi
+
+      - name: 추이 리포트 생성
+        run: |
+          args=(an-all cov-all .metrics/history.json metrics-trend)
+          if [ "${{ github.ref_name }}" = develop ]; then
+            args+=(--append "${{ github.sha }}" "$(date -u +%Y-%m-%d)")
+          fi
+          .github/scripts/build_metrics_trend.py "${args[@]}"
+
+      # 지표 적재는 보조 기능이므로 실패해도 CI 를 빨간불로 만들지 않는다.
+      # 동시에 develop 에 머지가 겹치면 push 가 밀릴 수 있는데, 그때는 이번
+      # 커밋의 점 하나가 빠지고 경고만 남는다.
+      - name: 히스토리 적재 (develop 만)
+        if: github.ref_name == 'develop'
+        run: |
+          cd .metrics
+          git add history.json
+          if git diff --cached --quiet; then
+            echo "지표 변화 없음 — 적재 생략"
+            exit 0
+          fi
+          git -c user.name='github-actions[bot]' \
+              -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
+              commit -q -m "chore(metrics): ${{ github.sha }} 지표 적재"
+          for i in 1 2 3; do
+            git push -q origin ci-metrics && exit 0
+            echo "push 실패 — 재시도 $i"
+            git pull --rebase -q origin ci-metrics || true
+            sleep 5
+          done
+          echo "::warning::ci-metrics 적재 실패 — 이번 커밋의 지표 점이 빠진다"
+
+      - name: 추이 리포트 업로드
+        uses: actions/upload-artifact@v4
+        with:
+          name: metrics-trend
+          path: metrics-trend
+          retention-days: 90
+          if-no-files-found: warn
 
   integration:
     name: 통합테스트 빌드+UI (${{ matrix.app }})
@@ -81,7 +445,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        app: [adsw_monitor, lfc_monitor, ota_monitor, hmi_launcher]
+        # rviz2_panel 은 integration_test/ 디렉토리가 없어(docker/gRPC 런타임 검증은
+        # 실 docker+AGL shell 이 필요한 통합 레인) 이 job 에서 제외. analyze/unit 만 수행.
+        app: [adsw_monitor, diag_monitor, lfc_monitor, ota_monitor, hmi_launcher]
     steps:
       - uses: actions/checkout@v4
       - uses: subosito/flutter-action@v2
@@ -97,7 +463,7 @@ jobs:
           flutter config --enable-linux-desktop
       - name: pub get
         working-directory: apps/${{ matrix.app }}
-        run: flutter pub get
+        run: flutter pub get --enforce-lockfile
       # integration_test/ 가 실제 앱으로 compile/link 되는지 검증 (통합 진입점 빌드 게이트).
       - name: Linux 번들 빌드 (통합 진입점 compile/link 검증)
         working-directory: apps/${{ matrix.app }}
@@ -106,7 +472,7 @@ jobs:
         working-directory: apps/${{ matrix.app }}
         run: flutter analyze integration_test
 
-  # rosbridge 가 필요한 connectivity E2E (lfc/adsw/hmi) — 라이브 MMF 통합스택 전제.
+  # rosbridge 가 필요한 connectivity E2E (lfc/adsw/diag/hmi) — 라이브 MMF 통합스택 전제.
   # public runner 엔 스택이 없으므로 self-hosted 러너에서 수동 트리거.
   ros-e2e:
     name: rosbridge connectivity E2E (self-hosted)
@@ -115,7 +481,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        app: [adsw_monitor, lfc_monitor, hmi_launcher]
+        app: [adsw_monitor, diag_monitor, lfc_monitor, hmi_launcher]
     steps:
       - uses: actions/checkout@v4
       - uses: subosito/flutter-action@v2
@@ -124,7 +490,7 @@ jobs:
           flutter-version: ${{ env.FLUTTER_VERSION }}
       - name: pub get
         working-directory: apps/${{ matrix.app }}
-        run: flutter pub get
+        run: flutter pub get --enforce-lockfile
       # 전제: 러너에서 docker-compose-integration.yaml(MMF) 가 떠 있어
       #       ws://localhost:9090 (rosbridge) + lifecycle/OTA 발행이 동작 중.
       - name: connectivity E2E (Xvfb, 라이브 스택)
