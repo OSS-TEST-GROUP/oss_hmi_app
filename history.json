@@ -1,0 +1,89 @@
+[
+ {
+  "commit": "6727b1fc59bb04146d52c6d07f24a7438fc22b70",
+  "date": "2026-12-25",
+  "apps": {
+   "adsw_monitor": {
+    "error": 0,
+    "warning": 0,
+    "info": 0,
+    "lh": 432,
+    "lf": 478,
+    "bh": 68,
+    "bf": 81
+   },
+   "diag_monitor": {
+    "error": 0,
+    "warning": 0,
+    "info": 0,
+    "lh": 571,
+    "lf": 628,
+    "bh": 80,
+    "bf": 92
+   },
+   "hmi_launcher": {
+    "error": 0,
+    "warning": 0,
+    "info": 0,
+    "lh": 2212,
+    "lf": 2410,
+    "bh": 453,
+    "bf": 527
+   },
+   "hmi_log": {
+    "error": 0,
+    "warning": 0,
+    "info": 0,
+    "lh": 273,
+    "lf": 277,
+    "bh": 65,
+    "bf": 68
+   },
+   "lfc_monitor": {
+    "error": 0,
+    "warning": 0,
+    "info": 0,
+    "lh": 1380,
+    "lf": 1438,
+    "bh": 214,
+    "bf": 231
+   },
+   "ota_monitor": {
+    "error": 0,
+    "warning": 0,
+    "info": 0,
+    "lh": 1561,
+    "lf": 1715,
+    "bh": 245,
+    "bf": 287
+   },
+   "rviz2_panel": {
+    "error": 0,
+    "warning": 0,
+    "info": 0,
+    "lh": 722,
+    "lf": 735,
+    "bh": 111,
+    "bf": 114
+   },
+   "vehicle_data_app": {
+    "error": 0,
+    "warning": 0,
+    "info": 0,
+    "lh": 903,
+    "lf": 954,
+    "bh": 143,
+    "bf": 162
+   }
+  },
+  "total": {
+   "error": 0,
+   "warning": 0,
+   "info": 0,
+   "lh": 8054,
+   "lf": 8635,
+   "bh": 1379,
+   "bf": 1562
+  }
+ }
+]
