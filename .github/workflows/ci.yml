@@ -81,7 +81,7 @@ jobs:
     name: pubspec.lock 정합성 (전 앱)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - uses: subosito/flutter-action@v2
         with:
           channel: ${{ env.FLUTTER_CHANNEL }}
@@ -131,7 +131,7 @@ jobs:
       matrix:
         app: [adsw_monitor, diag_monitor, lfc_monitor, ota_monitor, hmi_launcher, rviz2_panel, vehicle_data_app, hmi_log]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - uses: subosito/flutter-action@v2
         with:
           channel: ${{ env.FLUTTER_CHANNEL }}
@@ -158,7 +158,7 @@ jobs:
 
       - name: 정적분석 결과 업로드
         if: ${{ !cancelled() }}
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: analyze-${{ matrix.app }}
           path: apps/${{ matrix.app }}/analyze.txt
@@ -180,16 +180,16 @@ jobs:
     if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - name: 앱별 정적분석 결과 내려받기
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v7
         with:
           pattern: analyze-*
           path: an
       - name: 통합 리포트 생성
         run: .github/scripts/build_analyze_report.py an analyze-report
       - name: 통합 리포트 업로드
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: analyze-all
           path: analyze-report
@@ -204,7 +204,7 @@ jobs:
       matrix:
         app: [adsw_monitor, diag_monitor, lfc_monitor, ota_monitor, hmi_launcher, rviz2_panel, vehicle_data_app, hmi_log]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - uses: subosito/flutter-action@v2
         with:
           channel: ${{ env.FLUTTER_CHANNEL }}
@@ -315,7 +315,7 @@ jobs:
       # run 안의 동명 업로드를 병합하지 않고 409 로 실패시킨다.
       - name: 커버리지 리포트 업로드
         if: success() || failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: coverage-${{ matrix.app }}
           path: apps/${{ matrix.app }}/coverage
@@ -333,9 +333,9 @@ jobs:
     if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - name: 앱별 커버리지 내려받기
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v7
         with:
           pattern: coverage-*
           path: cov
@@ -353,7 +353,7 @@ jobs:
           .github/scripts/build-coverage-report.sh \
             cov coverage-report /tmp/lcov-1.16/bin/genhtml
       - name: 통합 리포트 업로드
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: coverage-all
           path: coverage-report
@@ -373,14 +373,14 @@ jobs:
     permissions:
       contents: write   # develop 에서 ci-metrics 브랜치에 적재하기 위함
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - name: 정적분석 리포트 내려받기
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v7
         with:
           name: analyze-all
           path: an-all
       - name: 커버리지 리포트 내려받기
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v7
         with:
           name: coverage-all
           path: cov-all
@@ -432,7 +432,7 @@ jobs:
           echo "::warning::ci-metrics 적재 실패 — 이번 커밋의 지표 점이 빠진다"
 
       - name: 추이 리포트 업로드
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: metrics-trend
           path: metrics-trend
@@ -449,7 +449,7 @@ jobs:
         # 실 docker+AGL shell 이 필요한 통합 레인) 이 job 에서 제외. analyze/unit 만 수행.
         app: [adsw_monitor, diag_monitor, lfc_monitor, ota_monitor, hmi_launcher]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - uses: subosito/flutter-action@v2
         with:
           channel: ${{ env.FLUTTER_CHANNEL }}
@@ -483,7 +483,7 @@ jobs:
       matrix:
         app: [adsw_monitor, diag_monitor, lfc_monitor, hmi_launcher]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - uses: subosito/flutter-action@v2
         with:
           channel: ${{ env.FLUTTER_CHANNEL }}
